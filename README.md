@@ -154,3 +154,7 @@ python scripts/plot_results.py
 - `scripts/verify_bitwise_kl0.py` verifies `KL = 0` before and after a LoRA optimizer step and weight reload.
 - `scripts/check_logprob_diff.py` runs the static vLLM vs HF mismatch and BS=1 vs BS=8 batch-invariance checks.
 - `scripts/plot_results.py` generates `results/grpo_qwen3_8b_s40_t1024.png` from the saved JSON summaries.
+
+## License
+
+The original benchmark code is [MIT licensed](LICENSE). Upstream projects and datasets retain their own licenses. The trainer uses [vLLM](https://github.com/vllm-project/vllm) (Apache 2.0) and the comparison follows [FlashRL](https://github.com/yaof20/Flash-RL) (MIT). The experiments use [Qwen3](https://huggingface.co/Qwen/Qwen3-8B), [GSM8K](https://huggingface.co/datasets/openai/gsm8k), and [MATH-500](https://huggingface.co/datasets/HuggingFaceH4/MATH-500).
