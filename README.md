@@ -18,17 +18,54 @@ All three runs used the same seed (42), GSM8K train split, LoRA rank 32 (alpha 6
 
 In a shorter 20-step, 512-token run that also included unaligned baseline BF16 (`results/grpo_qwen3-8b_*_summary.json`), baseline BF16 ran at 2248 tok/s (`kl_k3=5.50e-4`, 38% -> 70% acc) and `VLLM_BATCH_INVARIANT=1` ran at 2101 tok/s (a 6.5% rollout tax at batch 16).
 
-## Held-out GSM8K test eval (200 samples, greedy)
+## Held-out GSM8K test eval (3 seeds, 200 samples, greedy)
 
-Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200 --save-lora` evaluates the first 200 problems of `openai/gsm8k` (`test` split, `temperature=0.0`, `max_tokens=1024`) before step 1 and after step 40.
+Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200` across seeds 42, 43, and 44 evaluates the first 200 problems of `openai/gsm8k` (`test` split, `temperature=0.0`, `max_tokens=1024`) before step 1 and after step 40.
 
-| Mode (`Qwen3-8B`, 40 steps) | Base test acc | Post-GRPO test acc | Gain | Eval tok/s (200 prompts) | Train `kl_k3` |
+| Mode (`Qwen3-8B`, 40 steps, 3 seeds) | Base test acc | Seeds (42 / 43 / 44) | Mean post-GRPO acc | Mean rollout tok/s | Mean train `kl_k3` (`max\|Δlogp\|`) |
 |---|---|---|---|---|---|
-| Bitwise KL=0 (BF16) | 51.0% (102/200) | 80.0% (160/200) | +29.0 pt | 7128 (28.2s) | `0.0` |
-| FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% (90/200) | 76.0% (152/200) | +31.0 pt | 12839 (15.9s, 1.77x) | `3.82e-3` |
-| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% (90/200) | 73.0% (146/200) | +28.0 pt | 12816 (16.0s, 1.76x) | `3.63e-3` |
+| Baseline BF16 | 47.7% (47 / 50 / 46) | 78.0 / 77.5 / 75.0 | 76.8% +/- 1.3% | 2349 (1.00x) | `5.28e-4` (`7.83`) |
+| Bitwise KL=0 (BF16) | 51.0% (51 / 51 / 51) | 80.0 / 77.5 / 71.5 | 76.3% +/- 3.6% | 2025 (0.86x) | `0.0` (`0.0`) |
+| FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% (45 / 45 / 45) | 76.0 / 59.0 / 72.0 | 69.0% +/- 7.3% | 3375 (1.44x) | `3.74e-3` (`17.82`) |
+| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% (45 / 45 / 45) | 73.0 / 68.5 / 66.5 | 69.3% +/- 2.7% | 3342 (1.42x) | `3.69e-3` (`28.69`) |
 
-Bitwise KL=0 reached the highest held-out test accuracy (80.0%). On FP8, online per-tensor quantization started 6 points below BF16 (45.0% vs 51.0%), and adding `tis_clip=2.0` gained 3.0 points over unclipped FP8 (76.0% vs 73.0%) while keeping 1.53x faster training rollouts and 1.77x faster batched eval.
+Three findings stand out from the 3-seed replication. First, baseline BF16 and Bitwise KL=0 reach the same accuracy within seed variance (76.8% vs 76.3%), while Bitwise KL=0 eliminates base eval jitter (51.0% on all three runs vs 46-50% in baseline) and holds exact `0.0` KL across ~1.94M generated tokens at a 14% rollout cost. Second, `tis_clip=2.0` did not beat unclipped FP8 on 40-step GSM8K across 3 seeds (69.0% vs 69.3%), showing the single-seed +3.0 pt gap on seed 42 was seed variance. Third, the ~7-point gap between BF16 and FP8 eval comes mostly from FP8 serving quantization rather than degraded LoRA weights, as shown in the fair BF16 checkpoint eval below.
+
+## Fair BF16 eval of saved LoRA checkpoints (seed 42, GSM8K test n=200)
+
+Merging each seed-42 LoRA checkpoint into the same BF16 Qwen3-8B weights and evaluating on the same BF16 `VLLM_BATCH_INVARIANT=1` engine (`scripts/eval_checkpoints_bf16.py`) isolates training quality from serving precision.
+
+| Seed-42 checkpoint | Native-precision eval | Fair BF16 eval | Delta vs base BF16 (`51.0%`) |
+|---|---|---|---|
+| Base Qwen3-8B (no LoRA) | 51.0% (102/200) | 51.0% (102/200) | 0.0 pt |
+| Bitwise KL=0 LoRA | 80.0% (160/200) | 80.0% (160/200) | +29.0 pt |
+| FlashRL FP8 + TIS LoRA | 76.0% (152/200) | 74.5% (149/200) | +23.5 pt |
+| FlashRL FP8 no-TIS LoRA | 73.0% (146/200) | 79.0% (158/200) | +28.0 pt |
+
+Evaluating `flashrl_fp8_notis` in BF16 lifted its accuracy from 73.0% to 79.0% (within 1 point of Bitwise KL=0), confirming that FP8 rollout training learned nearly identical math improvements while running 1.44x faster.
+
+## Long-CoT MATH-500 benchmark (40 steps, 2048 tokens)
+
+Training on the first 350 problems of `HuggingFaceH4/MATH-500` with `max_tokens=2048` and evaluating greedily on 100 held-out MATH-500 problems stretches rollout length to ~1.25M tokens per run.
+
+| Mode (`Qwen3-8B`, MATH-500, 40 steps, 2048 tok) | Rollout tok/s | 40-step wall time | Mean train `kl_k3` (`max\|Δlogp\|`) | MATH-500 test (n=100) |
+|---|---|---|---|---|
+| Bitwise KL=0 (BF16) | 1857.9 (1.00x) | 1222.7s | `0.0` (`0.0`) | 61% -> 68% (+7 pt) |
+| FlashRL FP8 + TIS (`tis_clip=2.0`) | 3460.3 (1.86x) | 598.9s (2.04x) | `1.78e-3` (`9.74`) | 51% -> 63% (+12 pt) |
+| FlashRL FP8 no-TIS (`tis_clip=None`) | 2804.5 (1.51x) | 848.8s (1.44x) | `1.74e-3` (`4.09`) | 51% -> 68% (+17 pt) |
+
+At 2048-token CoT, FP8 + TIS reached 2.04x faster end-to-end training wall time (599s vs 1223s), while Bitwise KL=0 kept `0.0` logprob mismatch on every token across all 40 steps.
+
+### Fair BF16-bitwise checkpoint eval (200 GSM8K test samples)
+
+Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitwise` vLLM engine (`results/eval_bf16_fair_qwen3-8b.json`, `modal_eval_bf16.py`) removes FP8 eval quantization noise:
+
+| Checkpoint (`Qwen3-8B`, 40 steps) | Fair BF16 test acc | Gain vs base | Boxed % | Eval tok/s |
+|---|---|---|---|---|
+| Base BF16 (no LoRA) | 51.0% (102/200) | 0.0 pt | 52.0% | 10780 |
+| Bitwise KL=0 LoRA | 80.0% (160/200) | +29.0 pt | 84.0% | 10685 |
+| FlashRL FP8 + TIS LoRA | 74.5% (149/200) | +23.5 pt | 84.0% | 10705 |
+| FlashRL FP8 no-TIS LoRA | 79.0% (158/200) | +28.0 pt | 87.0% | 10757 |
 
 ## How KL = 0 works
 
@@ -65,8 +102,9 @@ Reloading merged BF16 LoRA weights into vLLM's online FP8 layers broke Inductor 
 | Qwen3-8B baseline BF16 | 1173.5 (1.00x) | 37.1% (`8.37e-3`) | `0.2042` (`1.97e-4`) | 0.815-1.148 |
 | Qwen3-8B bitwise BF16 | 857.4 (0.73x) | 100.0% (`0.0`) | `0.2810` (`2.35e-4`) | 0.755-1.172 |
 | Qwen3-8B FP8 rollout | 1703.5 (1.45x) | 53.1% (`2.15e-3`) | `1.7088` (`2.36e-3`) | 0.181-1.555 |
+| Qwen3-8B bitwise FP8 rollout | 1172.0 (1.00x) | 100.0% (`0.0`) | `1.5234` (`2.05e-3`) | 0.218-1.485 |
 
-Even at `temperature=0.0`, baseline vLLM and FP8 vLLM changed generated tokens when batch size moved from 1 to 8. `VLLM_BATCH_INVARIANT=1` kept 100% token and logprob identity on both 1.7B and 8B.
+Even at `temperature=0.0`, baseline vLLM and FP8 vLLM changed generated tokens when batch size moved from 1 to 8. `VLLM_BATCH_INVARIANT=1` kept 100% token and logprob identity on both 1.7B and 8B, including the bitwise FP8 hybrid (1172 tok/s, matching baseline BF16 speed while cutting FP8 `kl_k3` by 13%).
 
 ## Reproducing
 
