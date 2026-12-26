@@ -54,12 +54,14 @@ app = modal.App("bitwise-flashrl-grpo")
 def run_grpo(
     model: str = "Qwen/Qwen3-1.7B",
     mode: str = "bitwise",
+    dataset: str = "openai/gsm8k",
     steps: int = 3,
     batch_size: int = 4,
     group_size: int = 4,
     max_tokens: int = 256,
     tis_clip: float = 2.0,
     lora_rank: int = 32,
+    seed: int = 42,
     eval_samples: int = 0,
     save_lora: bool = False,
     use_local_prompts: bool = False,
@@ -78,6 +80,8 @@ def run_grpo(
         resolved_model,
         "--mode",
         mode,
+        "--dataset",
+        dataset,
         "--steps",
         str(steps),
         "--batch-size",
@@ -90,6 +94,8 @@ def run_grpo(
         str(tis_clip),
         "--lora-rank",
         str(lora_rank),
+        "--seed",
+        str(seed),
         "--eval-samples",
         str(eval_samples),
         "--out-dir",
@@ -118,12 +124,14 @@ def run_grpo(
 def main(
     model: str = "Qwen/Qwen3-1.7B",
     mode: str = "bitwise",
+    dataset: str = "openai/gsm8k",
     steps: int = 3,
     batch_size: int = 4,
     group_size: int = 4,
     max_tokens: int = 256,
     tis_clip: float = 2.0,
     lora_rank: int = 32,
+    seed: int = 42,
     eval_samples: int = 0,
     save_lora: bool = False,
     use_local_prompts: bool = False,
@@ -131,20 +139,24 @@ def main(
     report = run_grpo.remote(
         model=model,
         mode=mode,
+        dataset=dataset,
         steps=steps,
         batch_size=batch_size,
         group_size=group_size,
         max_tokens=max_tokens,
         tis_clip=tis_clip,
         lora_rank=lora_rank,
+        seed=seed,
         eval_samples=eval_samples,
         save_lora=save_lora,
         use_local_prompts=use_local_prompts,
     )
     slug = model.split("/")[-1].lower()
     run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
+    ds_tag = f"_{dataset.split('/')[-1].lower()}" if dataset != "openai/gsm8k" else ""
+    seed_tag = f"_seed{seed}" if seed != 42 else ""
     eval_suffix = f"_eval{eval_samples}" if eval_samples > 0 else ""
-    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}_s{steps}_t{max_tokens}{eval_suffix}_summary.json"
+    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}{ds_tag}{seed_tag}_s{steps}_t{max_tokens}{eval_suffix}_summary.json"
     local_out.parent.mkdir(parents=True, exist_ok=True)
     local_out.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved summary to {local_out}")

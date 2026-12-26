@@ -51,6 +51,24 @@ def load_math_dataset(
 
     from datasets import load_dataset
 
+    if dataset == "math500":
+        ds = load_dataset("HuggingFaceH4/MATH-500", split="test")
+        all_rows = [
+            {
+                "prompt": f"Solve step by step and end with \\boxed{{answer}}: {row['problem']}",
+                "answer": normalize_answer(str(row["answer"])),
+            }
+            for row in ds
+        ]
+        # Deterministic 350 train / 150 held-out test split of MATH-500
+        if split == "test":
+            rows = all_rows[350:]
+        else:
+            rows = list(all_rows[:350])
+            rng = random.Random(seed)
+            rng.shuffle(rows)
+        return rows[:limit] if limit > 0 else rows
+
     ds = load_dataset(dataset, "main", split=split)
     rows: list[dict[str, str]] = []
     for row in ds:

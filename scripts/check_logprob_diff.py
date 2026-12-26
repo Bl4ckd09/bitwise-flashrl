@@ -20,7 +20,7 @@ from bitwise_flashrl.metrics import compute_logprob_mismatch
 
 def configure_env(mode: str) -> dict[str, str]:
     applied: dict[str, str] = {}
-    if mode == "bitwise":
+    if mode in ("bitwise", "bitwise_fp8"):
         applied["VLLM_BATCH_INVARIANT"] = "1"
         applied["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     for k, v in applied.items():
@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("baseline", "bitwise", "flashrl_fp8"),
+        choices=("baseline", "bitwise", "flashrl_fp8", "bitwise_fp8"),
         default="baseline",
     )
     parser.add_argument(
@@ -95,7 +95,7 @@ def main() -> None:
         gpu_memory_utilization=0.45,
         enforce_eager=args.enforce_eager,
     )
-    if args.mode == "flashrl_fp8":
+    if args.mode in ("flashrl_fp8", "bitwise_fp8"):
         llm_kwargs["quantization"] = "fp8"
     llm = LLM(**llm_kwargs)
     sampling = SamplingParams(

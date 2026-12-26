@@ -30,6 +30,17 @@ Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200 --sav
 
 Bitwise KL=0 reached the highest held-out test accuracy (80.0%). On FP8, online per-tensor quantization started 6 points below BF16 (45.0% vs 51.0%), and adding `tis_clip=2.0` gained 3.0 points over unclipped FP8 (76.0% vs 73.0%) while keeping 1.53x faster training rollouts and 1.77x faster batched eval.
 
+### Fair BF16-bitwise checkpoint eval (200 GSM8K test samples)
+
+Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitwise` vLLM engine (`results/eval_bf16_fair_qwen3-8b.json`, `modal_eval_bf16.py`) removes FP8 eval quantization noise:
+
+| Checkpoint (`Qwen3-8B`, 40 steps) | Fair BF16 test acc | Gain vs base | Boxed % | Eval tok/s |
+|---|---|---|---|---|
+| Base BF16 (no LoRA) | 51.0% (102/200) | 0.0 pt | 52.0% | 10780 |
+| Bitwise KL=0 LoRA | 80.0% (160/200) | +29.0 pt | 84.0% | 10685 |
+| FlashRL FP8 + TIS LoRA | 74.5% (149/200) | +23.5 pt | 84.0% | 10705 |
+| FlashRL FP8 no-TIS LoRA | 79.0% (158/200) | +28.0 pt | 87.0% | 10757 |
+
 ## How KL = 0 works
 
 Turning on `VLLM_BATCH_INVARIANT=1` alone makes vLLM batch-invariant (BS=1 vs BS=8 hits `0.0` logprob diff on Qwen3-1.7B and Qwen3-8B), yet a stock HuggingFace PyTorch trainer still diverges by `kl_k3=1.58e-4` to `2.35e-4` because HF calls different kernels and layer layouts.
@@ -65,6 +76,7 @@ Reloading merged BF16 LoRA weights into vLLM's online FP8 layers broke Inductor 
 | Qwen3-8B baseline BF16 | 1173.5 (1.00x) | 37.1% (`8.37e-3`) | `0.2042` (`1.97e-4`) | 0.815-1.148 |
 | Qwen3-8B bitwise BF16 | 857.4 (0.73x) | 100.0% (`0.0`) | `0.2810` (`2.35e-4`) | 0.755-1.172 |
 | Qwen3-8B FP8 rollout | 1703.5 (1.45x) | 53.1% (`2.15e-3`) | `1.7088` (`2.36e-3`) | 0.181-1.555 |
+| Qwen3-8B bitwise FP8 rollout | 1172.0 (1.00x) | 100.0% (`0.0`) | `1.5234` (`2.05e-3`) | 0.218-1.485 |
 
 Even at `temperature=0.0`, baseline vLLM and FP8 vLLM changed generated tokens when batch size moved from 1 to 8. `VLLM_BATCH_INVARIANT=1` kept 100% token and logprob identity on both 1.7B and 8B.
 
