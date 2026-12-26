@@ -1,0 +1,145 @@
+"""Modal H100 runner for single-GPU LoRA GRPO (Baseline, Bitwise, FlashRL FP8 + TIS).
+
+Pinned to `nvidiahackathon` (test-for-sun-2) via `.modal-profile`.
+Run with:
+  modal-pick run modal_grpo.py --model Qwen/Qwen3-1.7B --mode bitwise --steps 3
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import modal
+
+ROOT = Path(__file__).resolve().parent
+WEIGHTS_VOL = modal.Volume.from_name("spec-decoding", create_if_missing=True)
+RESULTS_VOL = modal.Volume.from_name("bitwise-flashrl", create_if_missing=True)
+
+CACHED_MODELS = {
+    "Qwen/Qwen3-1.7B": "/weights/hf/Qwen3-1.7B/70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+    "Qwen/Qwen3-8B": "/weights/hf/Qwen3-8B/b968826d9c46dd6066d109eabc6255188de91218",
+}
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git")
+    .pip_install(
+        "vllm>=0.8.5",
+        "transformers>=4.51.0",
+        "peft>=0.15.0",
+        "accelerate>=1.6.0",
+        "huggingface-hub>=0.30.0",
+        "flash-llm-rl",
+    )
+    .pip_install("datasets>=3.0.0")
+    .env({"HF_HOME": "/weights/hf_cache", "PYTHONPATH": "/app/src"})
+    .add_local_dir(ROOT / "src", "/app/src")
+    .add_local_file(ROOT / "scripts/train_grpo_lora.py", "/app/scripts/train_grpo_lora.py")
+    .add_local_file(ROOT / "prompts_math.json", "/app/prompts_math.json")
+)
+
+app = modal.App("bitwise-flashrl-grpo")
+
+
+@app.function(
+    image=image,
+    gpu="H100",
+    volumes={"/weights": WEIGHTS_VOL, "/results": RESULTS_VOL},
+    timeout=3600,
+    retries=0,
+)
+def run_grpo(
+    model: str = "Qwen/Qwen3-1.7B",
+    mode: str = "bitwise",
+    steps: int = 3,
+    batch_size: int = 4,
+    group_size: int = 4,
+    max_tokens: int = 256,
+    tis_clip: float = 2.0,
+    lora_rank: int = 32,
+    use_local_prompts: bool = False,
+) -> dict:
+    resolved_model = model
+    cached = CACHED_MODELS.get(model)
+    if cached and Path(cached).is_dir():
+        resolved_model = cached
+
+    slug = model.split("/")[-1].lower()
+    out_dir = Path("/results/grpo")
+    cmd = [
+        "python",
+        "/app/scripts/train_grpo_lora.py",
+        "--model",
+        resolved_model,
+        "--mode",
+        mode,
+        "--steps",
+        str(steps),
+        "--batch-size",
+        str(batch_size),
+        "--group-size",
+        str(group_size),
+        "--max-tokens",
+        str(max_tokens),
+        "--tis-clip",
+        str(tis_clip),
+        "--lora-rank",
+        str(lora_rank),
+        "--out-dir",
+        str(out_dir),
+    ]
+    if use_local_prompts:
+        cmd.extend(["--prompts", "/app/prompts_math.json"])
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = "/app/src"
+    subprocess.run(cmd, check=True, env=env)
+    RESULTS_VOL.commit()
+
+    resolved_slug = resolved_model.rstrip("/").split("/")[-1].lower()
+    run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
+    summary_path = out_dir / f"grpo_{resolved_slug}_{run_tag}_summary.json"
+    report = json.loads(summary_path.read_text())
+    report["requested_model"] = model
+    report["run_tag"] = run_tag
+    return report
+
+
+@app.local_entrypoint()
+def main(
+    model: str = "Qwen/Qwen3-1.7B",
+    mode: str = "bitwise",
+    steps: int = 3,
+    batch_size: int = 4,
+    group_size: int = 4,
+    max_tokens: int = 256,
+    tis_clip: float = 2.0,
+    lora_rank: int = 32,
+    use_local_prompts: bool = False,
+) -> None:
+    report = run_grpo.remote(
+        model=model,
+        mode=mode,
+        steps=steps,
+        batch_size=batch_size,
+        group_size=group_size,
+        max_tokens=max_tokens,
+        tis_clip=tis_clip,
+        lora_rank=lora_rank,
+        use_local_prompts=use_local_prompts,
+    )
+    slug = model.split("/")[-1].lower()
+    run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
+    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}_s{steps}_t{max_tokens}_summary.json"
+    local_out.parent.mkdir(parents=True, exist_ok=True)
+    local_out.write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Saved summary to {local_out}")
+    print(
+        json.dumps(
+            {k: v for k, v in report.items() if k != "steps_log"},
+            indent=2,
+        )
+    )

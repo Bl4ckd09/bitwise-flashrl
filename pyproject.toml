@@ -1,0 +1,27 @@
+[project]
+name = "bitwise-flashrl"
+version = "0.1.0"
+description = "Head-to-head benchmark of Bitwise RL (KL=0) and FlashRL (FP8 rollout + TIS) with LoRA on Qwen3."
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "numpy>=1.26"]
+gpu = [
+    "torch>=2.5",
+    "transformers>=4.51",
+    "peft>=0.15",
+    "vllm>=0.8",
+    "flash-llm-rl",
+    "datasets>=3.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
