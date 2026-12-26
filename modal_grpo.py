@@ -60,6 +60,8 @@ def run_grpo(
     max_tokens: int = 256,
     tis_clip: float = 2.0,
     lora_rank: int = 32,
+    eval_samples: int = 0,
+    save_lora: bool = False,
     use_local_prompts: bool = False,
 ) -> dict:
     resolved_model = model
@@ -88,9 +90,13 @@ def run_grpo(
         str(tis_clip),
         "--lora-rank",
         str(lora_rank),
+        "--eval-samples",
+        str(eval_samples),
         "--out-dir",
         str(out_dir),
     ]
+    if save_lora:
+        cmd.append("--save-lora")
     if use_local_prompts:
         cmd.extend(["--prompts", "/app/prompts_math.json"])
 
@@ -118,6 +124,8 @@ def main(
     max_tokens: int = 256,
     tis_clip: float = 2.0,
     lora_rank: int = 32,
+    eval_samples: int = 0,
+    save_lora: bool = False,
     use_local_prompts: bool = False,
 ) -> None:
     report = run_grpo.remote(
@@ -129,11 +137,14 @@ def main(
         max_tokens=max_tokens,
         tis_clip=tis_clip,
         lora_rank=lora_rank,
+        eval_samples=eval_samples,
+        save_lora=save_lora,
         use_local_prompts=use_local_prompts,
     )
     slug = model.split("/")[-1].lower()
     run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
-    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}_s{steps}_t{max_tokens}_summary.json"
+    eval_suffix = f"_eval{eval_samples}" if eval_samples > 0 else ""
+    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}_s{steps}_t{max_tokens}{eval_suffix}_summary.json"
     local_out.parent.mkdir(parents=True, exist_ok=True)
     local_out.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved summary to {local_out}")

@@ -38,14 +38,20 @@ def configure_env(mode: str) -> dict[str, str]:
     return applied
 
 
-def load_math_dataset(dataset: str, prompts_path: Path | None, limit: int, seed: int) -> list[dict[str, str]]:
+def load_math_dataset(
+    dataset: str,
+    prompts_path: Path | None,
+    limit: int,
+    seed: int,
+    split: str = "train",
+) -> list[dict[str, str]]:
     if prompts_path is not None:
         items = json.loads(prompts_path.read_text())
         return [{"prompt": x["prompt"], "answer": str(x["answer"])} for x in items]
 
     from datasets import load_dataset
 
-    ds = load_dataset(dataset, "main", split="train")
+    ds = load_dataset(dataset, "main", split=split)
     rows: list[dict[str, str]] = []
     for row in ds:
         gold = extract_boxed(row["answer"]) or row["answer"].split("####")[-1].strip()
@@ -55,9 +61,42 @@ def load_math_dataset(dataset: str, prompts_path: Path | None, limit: int, seed:
                 "answer": normalize_answer(gold),
             }
         )
-    rng = random.Random(seed)
-    rng.shuffle(rows)
+    if split == "train":
+        rng = random.Random(seed)
+        rng.shuffle(rows)
     return rows[:limit] if limit > 0 else rows
+
+
+def evaluate_heldout(llm, eval_rows: list[dict[str, str]], max_tokens: int, seed: int) -> dict:
+    """Greedy pass@1 evaluation on held-out GSM8K test split."""
+    from vllm import SamplingParams
+
+    t0 = time.perf_counter()
+    prompts = [r["prompt"] for r in eval_rows]
+    golds = [r["answer"] for r in eval_rows]
+    sp = SamplingParams(temperature=0.0, max_tokens=max_tokens, seed=seed)
+    outputs = llm.generate(prompts, sp)
+    correct = 0
+    boxed = 0
+    total_tokens = 0
+    for out, gold in zip(outputs, golds):
+        seq = out.outputs[0]
+        total_tokens += len(seq.token_ids)
+        if extract_boxed(seq.text) is not None:
+            boxed += 1
+        if math_reward(seq.text, gold, format_bonus=0.0) >= 1.0:
+            correct += 1
+    elapsed = time.perf_counter() - t0
+    n = max(len(eval_rows), 1)
+    return {
+        "num_samples": len(eval_rows),
+        "correct": correct,
+        "accuracy": correct / n,
+        "boxed_frac": boxed / n,
+        "total_tokens": total_tokens,
+        "eval_sec": elapsed,
+        "eval_tok_per_sec": total_tokens / max(elapsed, 1e-6),
+    }
 
 
 def extract_merged_hf_weights(peft_model) -> list[tuple[str, object]]:
@@ -157,6 +196,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--format-bonus", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--gpu-mem-util", type=float, default=0.40)
+    p.add_argument("--eval-samples", type=int, default=0, help="Held-out GSM8K test samples (0=skip).")
+    p.add_argument("--save-lora", action="store_true", help="Save trained LoRA weights to out-dir/checkpoints.")
     p.add_argument("--out-dir", type=Path, default=Path("results"))
     return p.parse_args()
 
@@ -229,6 +270,18 @@ def main() -> None:
         log_path.unlink()
 
     step_records: list[dict] = []
+    eval_before = None
+    eval_rows: list[dict[str, str]] = []
+    if args.eval_samples > 0 and args.prompts is None:
+        eval_rows = load_math_dataset(args.dataset, None, args.eval_samples, args.seed, split="test")
+        eval_before = evaluate_heldout(llm, eval_rows, max_tokens=args.max_tokens, seed=args.seed)
+        print(
+            f"[eval before] mode={args.mode} acc={eval_before['accuracy']:.4f} "
+            f"({eval_before['correct']}/{eval_before['num_samples']}) "
+            f"boxed={eval_before['boxed_frac']:.3f} sec={eval_before['eval_sec']:.1f}s",
+            flush=True,
+        )
+
     run_t0 = time.perf_counter()
 
     for step in range(1, args.steps + 1):
@@ -367,6 +420,25 @@ def main() -> None:
             flush=True,
         )
 
+    eval_after = None
+    if eval_rows:
+        eval_after = evaluate_heldout(llm, eval_rows, max_tokens=args.max_tokens, seed=args.seed)
+        print(
+            f"[eval after] mode={args.mode} acc={eval_after['accuracy']:.4f} "
+            f"({eval_after['correct']}/{eval_after['num_samples']}) "
+            f"boxed={eval_after['boxed_frac']:.3f} sec={eval_after['eval_sec']:.1f}s",
+            flush=True,
+        )
+
+    ckpt_path = None
+    if args.save_lora:
+        ckpt_dir = args.out_dir / "checkpoints"
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        ckpt_file = ckpt_dir / f"lora_{slug}_{run_tag}_s{args.steps}.pt"
+        lora_sd = {k: v.detach().cpu() for k, v in peft_model.named_parameters() if v.requires_grad}
+        torch.save(lora_sd, ckpt_file)
+        ckpt_path = str(ckpt_file)
+
     summary = {
         "model": args.model,
         "mode": args.mode,
@@ -382,6 +454,9 @@ def main() -> None:
         "max_abs_diff": max(r["mismatch"]["max_abs_diff"] for r in step_records),
         "mean_sync_sec": sum(r["sync_sec"] for r in step_records) / len(step_records),
         "mean_accuracy": sum(r["accuracy"] for r in step_records) / len(step_records),
+        "eval_before": eval_before,
+        "eval_after": eval_after,
+        "lora_checkpoint": ckpt_path,
         "steps_log": step_records,
     }
     summary_path.write_text(json.dumps(summary, indent=2) + "\n")

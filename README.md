@@ -18,6 +18,18 @@ All three runs used the same seed (42), GSM8K train split, LoRA rank 32 (alpha 6
 
 In a shorter 20-step, 512-token run that also included unaligned baseline BF16 (`results/grpo_qwen3-8b_*_summary.json`), baseline BF16 ran at 2248 tok/s (`kl_k3=5.50e-4`, 38% -> 70% acc) and `VLLM_BATCH_INVARIANT=1` ran at 2101 tok/s (a 6.5% rollout tax at batch 16).
 
+## Held-out GSM8K test eval (200 samples, greedy)
+
+Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200 --save-lora` evaluates the first 200 problems of `openai/gsm8k` (`test` split, `temperature=0.0`, `max_tokens=1024`) before step 1 and after step 40.
+
+| Mode (`Qwen3-8B`, 40 steps) | Base test acc | Post-GRPO test acc | Gain | Eval tok/s (200 prompts) | Train `kl_k3` |
+|---|---|---|---|---|---|
+| Bitwise KL=0 (BF16) | 51.0% (102/200) | 80.0% (160/200) | +29.0 pt | 7128 (28.2s) | `0.0` |
+| FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% (90/200) | 76.0% (152/200) | +31.0 pt | 12839 (15.9s, 1.77x) | `3.82e-3` |
+| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% (90/200) | 73.0% (146/200) | +28.0 pt | 12816 (16.0s, 1.76x) | `3.63e-3` |
+
+Bitwise KL=0 reached the highest held-out test accuracy (80.0%). On FP8, online per-tensor quantization started 6 points below BF16 (45.0% vs 51.0%), and adding `tis_clip=2.0` gained 3.0 points over unclipped FP8 (76.0% vs 73.0%) while keeping 1.53x faster training rollouts and 1.77x faster batched eval.
+
 ## How KL = 0 works
 
 Turning on `VLLM_BATCH_INVARIANT=1` alone makes vLLM batch-invariant (BS=1 vs BS=8 hits `0.0` logprob diff on Qwen3-1.7B and Qwen3-8B), yet a stock HuggingFace PyTorch trainer still diverges by `kl_k3=1.58e-4` to `2.35e-4` because HF calls different kernels and layer layouts.
