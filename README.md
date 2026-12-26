@@ -56,6 +56,17 @@ Training on the first 350 problems of `HuggingFaceH4/MATH-500` with `max_tokens=
 
 At 2048-token CoT, FP8 + TIS reached 2.04x faster end-to-end training wall time (599s vs 1223s), while Bitwise KL=0 kept `0.0` logprob mismatch on every token across all 40 steps.
 
+## 100-step FP8 stress test (GSM8K, 1024 tokens)
+
+Extending `FlashRL FP8 + TIS` vs `FlashRL FP8 no-TIS` to 100 GRPO steps (~1.6M generated tokens per run, `lr=2e-5`, `max_grad_norm=1.0`, seed 42) tests whether unclipped FP8 collapses on dense Qwen3-8B LoRA.
+
+| 100-step mode (`Qwen3-8B`, 1024 tok) | GSM8K test (n=200) | `kl_k3` (s1-20 -> s81-100) | `max\|Δlogp\|` | Max grad norm | Wall time |
+|---|---|---|---|---|---|
+| FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% -> 85.5% (171/200) | `3.89e-3 -> 3.09e-3` (-21%) | `8.17` | 0.17 | 22.4 min |
+| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% -> 89.0% (178/200) | `4.11e-3 -> 5.78e-3` (+41%) | `11.49` | 0.25 | 29.3 min |
+
+Unclipped FP8 drifted to 1.87x higher late-stage KL (`5.78e-3` vs `3.09e-3`) and higher gradient spikes (0.25 vs 0.17), yet did not collapse within 100 steps on dense 8B LoRA and reached 89.0% on held-out GSM8K test.
+
 ### Fair BF16-bitwise checkpoint eval (200 GSM8K test samples)
 
 Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitwise` vLLM engine (`results/eval_bf16_fair_qwen3-8b.json`, `modal_eval_bf16.py`) removes FP8 eval quantization noise:
