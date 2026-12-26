@@ -140,6 +140,8 @@ def main() -> None:
         ("flashrl_fp8_tis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_s40.pt"),
         ("flashrl_fp8_notis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_notis_s40.pt"),
     ]
+    if not any(p.is_file() for _, p in ckpts):
+        ckpts = [(p.stem, p) for p in sorted(args.ckpt_dir.glob("*.pt"))]
 
     for tag, path in ckpts:
         if not path.is_file():
