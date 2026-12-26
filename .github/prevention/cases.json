@@ -1,0 +1,46 @@
+[
+  {
+    "probe": "flashrl.py",
+    "files": [
+      "src/bitwise_flashrl/grpo.py",
+      "scripts/train_grpo_lora.py"
+    ],
+    "expected": {
+      "equal": [
+        1.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      "raw": [
+        0.25,
+        4.0,
+        0.0,
+        -3.5,
+        0.0
+      ],
+      "cap": [
+        0.25,
+        2.0,
+        0.0,
+        -1.5,
+        0.5
+      ],
+      "forwards_tis_clip": true,
+      "explicit_no_is": true
+    },
+    "advisory": [],
+    "debt": {
+      "explicit_no_is": false
+    },
+    "control": "cap",
+    "rejected": [
+      0.25,
+      3.0,
+      -0.0,
+      -2.5,
+      0.5
+    ]
+  }
+]
