@@ -4,7 +4,7 @@
 
 Single-H100 LoRA GRPO benchmark comparing exact bitwise parity (`KL = 0.0`) against FP8 quantized rollouts with Token-level Importance Sampling (TIS) clipping on Qwen3.
 
-**On Qwen3-8B (40 GRPO steps on GSM8K, `max_tokens=1024`, 1x H100, LoRA r=32), `BitwiseQwen3ForCausalLM` held `KL = 0.0` and `max|Δlogp| = 0.0` across all 647,771 generated tokens with 49 ms live weight sync, while FP8 rollouts ran 1.56x faster (3159 vs 2021 tok/s) and matched Bitwise's 0.10 max gradient norm once `tis_clip=2.0` was enabled.** Removing TIS clipping on FP8 spiked max gradient norm 2.5x to 0.25 and dropped steps 31-40 accuracy from 78% to 72%.
+**On Qwen3-8B (40 GRPO steps on GSM8K, `max_tokens=1024`, 1x H100, LoRA r=32), `BitwiseQwen3ForCausalLM` held `KL = 0.0` and `max|Δlogp| = 0.0` across all 647,771 generated tokens with 49 ms live weight sync, while FP8 rollouts ran 1.56x faster (3159 vs 2021 tok/s) and matched Bitwise's 0.10 max gradient norm once `tis_clip=2.0` was enabled.** Turning clipping off on FP8 raised the max gradient norm 2.5x to 0.25 in this run. It did not change accuracy reliably. Across 3 seeds, mean held-out accuracy was 69.0% with clipping and 69.3% without it.
 
 ![Qwen3-8B 40-step GRPO curves](results/grpo_qwen3_8b_s40_t1024.png)
 
