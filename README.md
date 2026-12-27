@@ -18,7 +18,7 @@ All three runs used the same seed (42), GSM8K train split, LoRA rank 32 (alpha 6
 | FlashRL FP8 + TIS (`quantization="fp8"`, `tis_clip=2.0`) | 3159.1 (204.1s, 1.56x) | 0.235s | `3.37e-3` (`7.13`) | 0.10 | 55% -> 78% | 62.8% |
 | FlashRL FP8 raw IS (`quantization="fp8"`, `tis_clip=None`) | 3179.9 (205.2s, 1.57x) | 0.199s | `3.14e-3` (`7.13`) | 0.25 | 53% -> 72% | 63.9% |
 
-In a shorter 20-step, 512-token run that also included unaligned baseline BF16 (`results/grpo_qwen3-8b_*_summary.json`), baseline BF16 ran at 2248 tok/s (`kl_k3=5.50e-4`, 38% -> 70% acc) and `VLLM_BATCH_INVARIANT=1` ran at 2101 tok/s (a 6.5% rollout tax at batch 16).
+In a shorter 20-step, 512-token run that also included unaligned baseline BF16 (raw logs not in this repo), baseline BF16 ran at 2248 tok/s (`kl_k3=5.50e-4`, 38% -> 70% acc) and `VLLM_BATCH_INVARIANT=1` ran at 2101 tok/s (a 6.5% rollout tax at batch 16).
 
 ## Held-out GSM8K test eval (3 seeds, 200 samples, greedy)
 
@@ -71,7 +71,7 @@ Unclipped FP8 drifted to 1.87x higher late-stage KL (`5.78e-3` vs `3.09e-3`) and
 
 ### Fair BF16-bitwise checkpoint eval (200 GSM8K test samples)
 
-Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitwise` vLLM engine (`results/eval_bf16_fair_qwen3-8b.json`, `modal_eval_bf16.py`) removes FP8 eval quantization noise:
+Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitwise` vLLM engine (`modal_eval_bf16.py`, raw output not in this repo) removes FP8 eval quantization noise:
 
 | Checkpoint (`Qwen3-8B`, 40 steps) | Fair BF16 test acc | Gain vs base | Boxed % | Eval tok/s |
 |---|---|---|---|---|
