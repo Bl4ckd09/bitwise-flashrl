@@ -1,6 +1,6 @@
 # bitwise-flashrl
 
-> The tables and plots below predate FP32 master weights in the bitwise trainer. Historical `_notis` runs used raw importance ratios with a numerical log ratio bound of 20. Use `--tis-clip 0` for that mode, a positive cap for clipped ratios, or `--no-is` for unit weights. No historical score measures the unit weight mode. The `KL = 0` GPU check has not been repeated since the FP32 change.
+> The tables and plots below predate FP32 master weights in the bitwise trainer. Historical `_notis` runs used raw importance ratios with a numerical log ratio bound of 20. Use `--tis-clip 0` for that mode, a positive cap for clipped ratios, or `--no-is` for unit weights. No historical score measures the unit weight mode. The `KL = 0` GPU check was repeated after the FP32 change on 27 December 2026 with vLLM 0.36.0. Qwen3-1.7B and Qwen3-8B both matched on every token, before and after one LoRA step and weight sync.
 
 Single-H100 LoRA GRPO benchmark comparing exact bitwise parity (`KL = 0.0`) against FP8 quantized rollouts with Token-level Importance Sampling (TIS) clipping on Qwen3.
 
