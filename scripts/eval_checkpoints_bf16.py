@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fair BF16 evaluation of saved LoRA checkpoints (Bitwise, FP8+TIS, FP8 no-TIS).
+"""Fair BF16 evaluation of saved LoRA checkpoints (Bitwise, FP8+TIS, FP8 raw IS).
 
 Merges each saved LoRA checkpoint into the BF16 base weights of Qwen3-8B, loads
 them into the exact same BF16 vLLM engine (VLLM_BATCH_INVARIANT=1), and evaluates
@@ -106,7 +106,7 @@ def main() -> None:
     p.add_argument("--eval-samples", type=int, default=200)
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--lora-alpha", type=float, default=64.0)
-    p.add_argument("--out", type=Path, default=Path("/results/eval_bf16_fair_qwen3-8b.json"))
+    p.add_argument("--out", type=Path, default=Path("/results/eval_bf16_fair_v2_qwen3-8b.json"))
     args = p.parse_args()
 
     import torch
@@ -140,6 +140,10 @@ def main() -> None:
         ("flashrl_fp8_tis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_s40.pt"),
         ("flashrl_fp8_notis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_notis_s40.pt"),
     ]
+    # Include explicitly tagged sampling runs alongside legacy checkpoints.
+    for pattern in ("*_clip*", "*_raw_is", "*_no_is"):
+        for path in sorted(args.ckpt_dir.glob(f"lora_qwen3-8b_{pattern}_s40.pt")):
+            ckpts.append((path.stem, path))
     if not any(p.is_file() for _, p in ckpts):
         ckpts = [(p.stem, p) for p in sorted(args.ckpt_dir.glob("*.pt"))]
 
@@ -157,8 +161,8 @@ def main() -> None:
                 la, lb = pairs[k]
                 rank = la.shape[0]
                 scale = args.lora_alpha / float(rank)
-                # Compute delta in BF16 matching BitwiseQwen3 / PEFT merge
-                w_merged = base_w.cuda() + (lb.to(torch.bfloat16).cuda() @ la.to(torch.bfloat16).cuda()) * scale
+                # Preserve the saved adapter precision until the final BF16 cast.
+                w_merged = (base_w.cuda() + (lb.cuda() @ la.cuda()) * scale).to(torch.bfloat16)
                 merged_weights.append((k, w_merged))
             else:
                 merged_weights.append((k, base_w.cuda()))

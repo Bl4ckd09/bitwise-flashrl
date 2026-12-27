@@ -41,7 +41,7 @@ app = modal.App("bitwise-flashrl-eval-bf16")
     retries=0,
 )
 def run_eval_bf16(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict:
-    out_path = Path("/results/eval_bf16_fair_qwen3-8b.json")
+    out_path = Path("/results/eval_bf16_fair_v2_qwen3-8b.json")
     env = dict(os.environ)
     env["PYTHONPATH"] = "/app/src"
     subprocess.run(
@@ -65,7 +65,7 @@ def run_eval_bf16(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> None:
     report = run_eval_bf16.remote(model=model, eval_samples=eval_samples)
-    local_out = ROOT / "results" / "eval_bf16_fair_qwen3-8b.json"
+    local_out = ROOT / "results" / "eval_bf16_fair_v2_qwen3-8b.json"
     local_out.parent.mkdir(parents=True, exist_ok=True)
     local_out.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved report to {local_out}")

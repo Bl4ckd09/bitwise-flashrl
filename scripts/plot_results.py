@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot 40-step Qwen3-8B LoRA GRPO curves (Bitwise KL=0 vs FlashRL FP8 + TIS vs no-TIS)."""
+"""Plot 40-step Qwen3-8B LoRA GRPO curves (Bitwise KL=0 vs FlashRL FP8 + TIS vs raw IS)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def main() -> None:
     series = [
         ("Bitwise KL=0 (BF16)", "grpo_qwen3-8b_bitwise_s40_t1024_summary.json", "#1f77b4", "-"),
         ("FlashRL FP8 + TIS (clip=2.0)", "grpo_qwen3-8b_flashrl_fp8_s40_t1024_summary.json", "#2ca02c", "-"),
-        ("FlashRL FP8 no-TIS", "grpo_qwen3-8b_flashrl_fp8_notis_s40_t1024_summary.json", "#d62728", "--"),
+        ("FlashRL FP8 raw IS", "grpo_qwen3-8b_flashrl_fp8_notis_s40_t1024_summary.json", "#d62728", "--"),
     ]
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 4.2), dpi=160)
