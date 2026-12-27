@@ -87,6 +87,12 @@ def compute_group_advantages(
     return advantages
 
 
+def sampling_tag(mode: str, clip: float | None, no_is: bool) -> str:
+    if no_is:
+        return f"{mode}_no_is"
+    return f"{mode}_clip{clip}" if clip else f"{mode}_raw_is"
+
+
 def grpo_tis_loss_torch(
     logp_train,
     logp_rollout,
@@ -95,6 +101,7 @@ def grpo_tis_loss_torch(
     tis_clip: float | None = 2.0,
     logp_ref=None,
     kl_beta: float = 0.0,
+    *, no_is: bool = False,
 ):
     """Differentiable PyTorch GRPO loss with FlashRL Token-level Importance Sampling.
 
@@ -107,14 +114,16 @@ def grpo_tis_loss_torch(
     """
     import torch
 
-    diff = (logp_train.detach() - logp_rollout).clamp(-20.0, 20.0)
+    if tis_clip is not None and (no_is or not math.isfinite(tis_clip) or tis_clip <= 0):
+        raise ValueError("Use a finite positive clip or None for raw or disabled IS")
+    diff = (logp_train.detach() - logp_rollout.detach()).clamp(-20.0, 20.0)
     is_ratio = torch.exp(diff)
     if tis_clip is not None:
         clipped = (is_ratio > tis_clip).to(mask.dtype)
         weights = is_ratio.clamp(max=tis_clip)
     else:
         clipped = torch.zeros_like(mask)
-        weights = is_ratio
+        weights = torch.ones_like(is_ratio) if no_is else is_ratio
 
     denom = mask.sum().clamp(min=1.0)
     pg_loss = -(weights * advantages * logp_train * mask).sum() / denom
@@ -130,6 +139,7 @@ def grpo_tis_loss_torch(
         "pg_loss": float(pg_loss.detach().item()),
         "kl_loss": float(kl_loss.detach().item()),
         "tis_clip_frac": float((clipped * mask).sum().item() / denom.item()),
+        "mean_weight": float(((weights * mask).sum() / denom).item()),
         "mean_is_ratio": float((is_ratio * mask).sum().item() / denom.item()),
         "max_is_ratio": float((is_ratio * mask).max().item()),
     }

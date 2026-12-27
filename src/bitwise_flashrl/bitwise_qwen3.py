@@ -227,10 +227,10 @@ class MergedLoRALinear(nn.Module):
         self.scale = float(alpha) / float(rank) if rank > 0 else 0.0
         if rank > 0:
             self.lora_A = nn.Parameter(
-                torch.empty((rank, in_dim), dtype=base_weight.dtype, device=base_weight.device)
+                torch.empty((rank, in_dim), dtype=torch.float32, device=base_weight.device)
             )
             self.lora_B = nn.Parameter(
-                torch.zeros((out_dim, rank), dtype=base_weight.dtype, device=base_weight.device)
+                torch.zeros((out_dim, rank), dtype=torch.float32, device=base_weight.device)
             )
             nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
         else:
@@ -240,7 +240,8 @@ class MergedLoRALinear(nn.Module):
     def effective_weight(self) -> torch.Tensor:
         if self.lora_A is None:
             return self.base_weight
-        return self.base_weight + (self.lora_B @ self.lora_A) * self.scale
+        delta = (self.lora_B @ self.lora_A) * self.scale
+        return (self.base_weight + delta).to(self.base_weight.dtype)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.linear(x, self.effective_weight())

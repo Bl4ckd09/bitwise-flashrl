@@ -1,5 +1,7 @@
 # bitwise-flashrl
 
+> The tables and plots below predate FP32 master weights in the bitwise trainer. Historical `_notis` runs used raw importance ratios with a numerical log ratio bound of 20. Use `--tis-clip 0` for that mode, a positive cap for clipped ratios, or `--no-is` for unit weights. No historical score measures the unit weight mode. The `KL = 0` GPU check has not been repeated since the FP32 change.
+
 Single-H100 LoRA GRPO benchmark comparing exact bitwise parity (`KL = 0.0`) against FP8 quantized rollouts with Token-level Importance Sampling (TIS) clipping on Qwen3.
 
 **On Qwen3-8B (40 GRPO steps on GSM8K, `max_tokens=1024`, 1x H100, LoRA r=32), `BitwiseQwen3ForCausalLM` held `KL = 0.0` and `max|Δlogp| = 0.0` across all 647,771 generated tokens with 49 ms live weight sync, while FP8 rollouts ran 1.56x faster (3159 vs 2021 tok/s) and matched Bitwise's 0.10 max gradient norm once `tis_clip=2.0` was enabled.** Removing TIS clipping on FP8 spiked max gradient norm 2.5x to 0.25 and dropped steps 31-40 accuracy from 78% to 72%.
@@ -14,7 +16,7 @@ All three runs used the same seed (42), GSM8K train split, LoRA rank 32 (alpha 6
 |---|---|---|---|---|---|---|
 | Bitwise KL=0 (`VLLM_BATCH_INVARIANT=1` + `BitwiseQwen3ForCausalLM`) | 2021.4 (320.4s) | 0.049s | `0.0` (`0.0`) | 0.10 | 59% -> 76% | 68.1% |
 | FlashRL FP8 + TIS (`quantization="fp8"`, `tis_clip=2.0`) | 3159.1 (204.1s, 1.56x) | 0.235s | `3.37e-3` (`7.13`) | 0.10 | 55% -> 78% | 62.8% |
-| FlashRL FP8 no-TIS (`quantization="fp8"`, `tis_clip=None`) | 3179.9 (205.2s, 1.57x) | 0.199s | `3.14e-3` (`7.13`) | 0.25 | 53% -> 72% | 63.9% |
+| FlashRL FP8 raw IS (`quantization="fp8"`, `tis_clip=None`) | 3179.9 (205.2s, 1.57x) | 0.199s | `3.14e-3` (`7.13`) | 0.25 | 53% -> 72% | 63.9% |
 
 In a shorter 20-step, 512-token run that also included unaligned baseline BF16 (`results/grpo_qwen3-8b_*_summary.json`), baseline BF16 ran at 2248 tok/s (`kl_k3=5.50e-4`, 38% -> 70% acc) and `VLLM_BATCH_INVARIANT=1` ran at 2101 tok/s (a 6.5% rollout tax at batch 16).
 
@@ -27,7 +29,7 @@ Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200` acro
 | Baseline BF16 | 47.7% (47 / 50 / 46) | 78.0 / 77.5 / 75.0 | 76.8% +/- 1.3% | 2349 (1.00x) | `5.28e-4` (`7.83`) |
 | Bitwise KL=0 (BF16) | 51.0% (51 / 51 / 51) | 80.0 / 77.5 / 71.5 | 76.3% +/- 3.6% | 2025 (0.86x) | `0.0` (`0.0`) |
 | FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% (45 / 45 / 45) | 76.0 / 59.0 / 72.0 | 69.0% +/- 7.3% | 3375 (1.44x) | `3.74e-3` (`17.82`) |
-| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% (45 / 45 / 45) | 73.0 / 68.5 / 66.5 | 69.3% +/- 2.7% | 3342 (1.42x) | `3.69e-3` (`28.69`) |
+| FlashRL FP8 raw IS (`tis_clip=None`) | 45.0% (45 / 45 / 45) | 73.0 / 68.5 / 66.5 | 69.3% +/- 2.7% | 3342 (1.42x) | `3.69e-3` (`28.69`) |
 
 Three findings stand out from the 3-seed replication. First, baseline BF16 and Bitwise KL=0 reach the same accuracy within seed variance (76.8% vs 76.3%), while Bitwise KL=0 eliminates base eval jitter (51.0% on all three runs vs 46-50% in baseline) and holds exact `0.0` KL across ~1.94M generated tokens at a 14% rollout cost. Second, `tis_clip=2.0` did not beat unclipped FP8 on 40-step GSM8K across 3 seeds (69.0% vs 69.3%), showing the single-seed +3.0 pt gap on seed 42 was seed variance. Third, the ~7-point gap between BF16 and FP8 eval comes mostly from FP8 serving quantization rather than degraded LoRA weights, as shown in the fair BF16 checkpoint eval below.
 
@@ -40,7 +42,7 @@ Merging each seed-42 LoRA checkpoint into the same BF16 Qwen3-8B weights and eva
 | Base Qwen3-8B (no LoRA) | 51.0% (102/200) | 51.0% (102/200) | 0.0 pt |
 | Bitwise KL=0 LoRA | 80.0% (160/200) | 80.0% (160/200) | +29.0 pt |
 | FlashRL FP8 + TIS LoRA | 76.0% (152/200) | 74.5% (149/200) | +23.5 pt |
-| FlashRL FP8 no-TIS LoRA | 73.0% (146/200) | 79.0% (158/200) | +28.0 pt |
+| FlashRL FP8 raw IS LoRA | 73.0% (146/200) | 79.0% (158/200) | +28.0 pt |
 
 Evaluating `flashrl_fp8_notis` in BF16 lifted its accuracy from 73.0% to 79.0% (within 1 point of Bitwise KL=0), confirming that FP8 rollout training learned nearly identical math improvements while running 1.44x faster.
 
@@ -52,18 +54,18 @@ Training on the first 350 problems of `HuggingFaceH4/MATH-500` with `max_tokens=
 |---|---|---|---|---|
 | Bitwise KL=0 (BF16) | 1857.9 (1.00x) | 1222.7s | `0.0` (`0.0`) | 61% -> 68% (+7 pt) |
 | FlashRL FP8 + TIS (`tis_clip=2.0`) | 3460.3 (1.86x) | 598.9s (2.04x) | `1.78e-3` (`9.74`) | 51% -> 63% (+12 pt) |
-| FlashRL FP8 no-TIS (`tis_clip=None`) | 2804.5 (1.51x) | 848.8s (1.44x) | `1.74e-3` (`4.09`) | 51% -> 68% (+17 pt) |
+| FlashRL FP8 raw IS (`tis_clip=None`) | 2804.5 (1.51x) | 848.8s (1.44x) | `1.74e-3` (`4.09`) | 51% -> 68% (+17 pt) |
 
 At 2048-token CoT, FP8 + TIS reached 2.04x faster end-to-end training wall time (599s vs 1223s), while Bitwise KL=0 kept `0.0` logprob mismatch on every token across all 40 steps.
 
 ## 100-step FP8 stress test (GSM8K, 1024 tokens)
 
-Extending `FlashRL FP8 + TIS` vs `FlashRL FP8 no-TIS` to 100 GRPO steps (~1.6M generated tokens per run, `lr=2e-5`, `max_grad_norm=1.0`, seed 42) tests whether unclipped FP8 collapses on dense Qwen3-8B LoRA.
+Extending `FlashRL FP8 + TIS` vs `FlashRL FP8 raw IS` to 100 GRPO steps (~1.6M generated tokens per run, `lr=2e-5`, `max_grad_norm=1.0`, seed 42) tests whether unclipped FP8 collapses on dense Qwen3-8B LoRA.
 
 | 100-step mode (`Qwen3-8B`, 1024 tok) | FP8 test (n=200) | Fair BF16 test (n=200) | `kl_k3` (s1-20 -> s81-100) | `max\|Δlogp\|` | Max grad norm | Wall time |
 |---|---|---|---|---|---|---|
 | FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% -> 85.5% (171/200) | 84.5% (169/200) | `3.89e-3 -> 3.09e-3` (-21%) | `8.17` | 0.17 | 22.4 min |
-| FlashRL FP8 no-TIS (`tis_clip=None`) | 45.0% -> 89.0% (178/200) | 89.5% (179/200) | `4.11e-3 -> 5.78e-3` (+41%) | `11.49` | 0.25 | 29.3 min |
+| FlashRL FP8 raw IS (`tis_clip=None`) | 45.0% -> 89.0% (178/200) | 89.5% (179/200) | `4.11e-3 -> 5.78e-3` (+41%) | `11.49` | 0.25 | 29.3 min |
 
 Unclipped FP8 drifted to 1.87x higher late-stage KL (`5.78e-3` vs `3.09e-3`) and higher gradient spikes (0.25 vs 0.17), yet did not collapse within 100 steps on dense 8B LoRA and reached 89.5% when evaluated in BF16.
 
@@ -76,7 +78,7 @@ Re-evaluating all three saved 40-step LoRA checkpoints under the same `bf16_bitw
 | Base BF16 (no LoRA) | 51.0% (102/200) | 0.0 pt | 52.0% | 10780 |
 | Bitwise KL=0 LoRA | 80.0% (160/200) | +29.0 pt | 84.0% | 10685 |
 | FlashRL FP8 + TIS LoRA | 74.5% (149/200) | +23.5 pt | 84.0% | 10705 |
-| FlashRL FP8 no-TIS LoRA | 79.0% (158/200) | +28.0 pt | 87.0% | 10757 |
+| FlashRL FP8 raw IS LoRA | 79.0% (158/200) | +28.0 pt | 87.0% | 10757 |
 
 ## How KL = 0 works
 
@@ -124,6 +126,8 @@ Run local CPU unit tests (reward extraction, GRPO group advantages, TIS clipping
 ```bash
 uv run --extra dev pytest
 ```
+
+Four of the 15 tests need PyTorch and are skipped without it.
 
 Run the static logprob-diff checks, `KL = 0` verification, and 40-step GRPO runs on Modal H100 (pinned via `.modal-profile`):
 

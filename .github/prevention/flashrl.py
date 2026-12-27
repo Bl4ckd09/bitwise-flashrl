@@ -41,6 +41,26 @@ def flashrl():
         loss.backward()
         data[name] = [round(v, 9) for v in (-x.grad[0].item(), 2*x.grad[1].item(),
                       x.grad[2].item(), loss.item(), metrics['tis_clip_frac'])]
+    # Exercise the actual disabled gradient, including the masked token.
+    if data["explicit_no_is"]:
+        data["explicit_no_is"] = any(
+            k.arg == "no_is" and ast.unparse(k.value) == "args.no_is" for k in call.keywords
+        )
+        x = torch.tensor([-2., -2., -2.], requires_grad=True)
+        loss, _ = grpo_tis_loss_torch(x, torch.tensor([-4., -1., -9.]),
+                                     torch.ones(3), torch.tensor([1., 1., 0.]),
+                                     tis_clip=None, no_is=True)
+        loss.backward()
+        data["unit_weights"] = x.grad.tolist() == [-.5, -.5, 0.]
+    else:
+        data["unit_weights"] = False
+    from bitwise_qwen3 import MergedLoRALinear
+    layer = MergedLoRALinear(torch.ones(2, 2, dtype=torch.bfloat16), 1, 1.)
+    with torch.no_grad():
+        layer.lora_A.fill_(1.).add_(2e-5)
+        data["fp32_master"] = (layer.lora_A.min().item() > 1
+                               and layer.lora_A.dtype == layer.lora_B.dtype == torch.float32
+                               and layer.effective_weight().dtype == torch.bfloat16)
     return data
 
 

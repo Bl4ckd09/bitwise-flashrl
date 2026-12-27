@@ -59,7 +59,8 @@ def run_grpo(
     batch_size: int = 4,
     group_size: int = 4,
     max_tokens: int = 256,
-    tis_clip: float = 2.0,
+    tis_clip: float | None = None,
+    no_is: bool = False,
     lora_rank: int = 32,
     seed: int = 42,
     eval_samples: int = 0,
@@ -78,6 +79,8 @@ def run_grpo(
         "/app/scripts/train_grpo_lora.py",
         "--model",
         resolved_model,
+        "--model-name",
+        model,
         "--mode",
         mode,
         "--dataset",
@@ -90,8 +93,6 @@ def run_grpo(
         str(group_size),
         "--max-tokens",
         str(max_tokens),
-        "--tis-clip",
-        str(tis_clip),
         "--lora-rank",
         str(lora_rank),
         "--seed",
@@ -101,6 +102,12 @@ def run_grpo(
         "--out-dir",
         str(out_dir),
     ]
+    from bitwise_flashrl.grpo import sampling_tag
+
+    if no_is:
+        cmd.append("--no-is")
+    if tis_clip is not None:
+        cmd.extend(["--tis-clip", str(tis_clip)])
     if save_lora:
         cmd.append("--save-lora")
     if use_local_prompts:
@@ -111,9 +118,8 @@ def run_grpo(
     subprocess.run(cmd, check=True, env=env)
     RESULTS_VOL.commit()
 
-    resolved_slug = resolved_model.rstrip("/").split("/")[-1].lower()
-    run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
-    summary_path = out_dir / f"grpo_{resolved_slug}_{run_tag}_summary.json"
+    run_tag = sampling_tag(mode, 2.0 if tis_clip is None else tis_clip, no_is)
+    summary_path = out_dir / f"grpo_{slug}_{run_tag}_summary.json"
     report = json.loads(summary_path.read_text())
     report["requested_model"] = model
     report["run_tag"] = run_tag
@@ -129,13 +135,17 @@ def main(
     batch_size: int = 4,
     group_size: int = 4,
     max_tokens: int = 256,
-    tis_clip: float = 2.0,
+    tis_clip: float | None = None,
+    no_is: bool = False,
     lora_rank: int = 32,
     seed: int = 42,
     eval_samples: int = 0,
     save_lora: bool = False,
     use_local_prompts: bool = False,
 ) -> None:
+    import math
+    if tis_clip is not None and (no_is or not math.isfinite(tis_clip) or tis_clip < 0):
+        raise ValueError("Choose --no-is or a finite, nonnegative --tis-clip")
     report = run_grpo.remote(
         model=model,
         mode=mode,
@@ -145,6 +155,7 @@ def main(
         group_size=group_size,
         max_tokens=max_tokens,
         tis_clip=tis_clip,
+        no_is=no_is,
         lora_rank=lora_rank,
         seed=seed,
         eval_samples=eval_samples,
@@ -152,7 +163,7 @@ def main(
         use_local_prompts=use_local_prompts,
     )
     slug = model.split("/")[-1].lower()
-    run_tag = f"{mode}_notis" if (mode == "flashrl_fp8" and tis_clip <= 0) else mode
+    run_tag = report["run_tag"]
     ds_tag = f"_{dataset.split('/')[-1].lower()}" if dataset != "openai/gsm8k" else ""
     seed_tag = f"_seed{seed}" if seed != 42 else ""
     eval_suffix = f"_eval{eval_samples}" if eval_samples > 0 else ""

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -22,6 +23,7 @@ from bitwise_flashrl.grpo import (
     grpo_tis_loss_torch,
     math_reward,
     normalize_answer,
+    sampling_tag,
 )
 from bitwise_flashrl.metrics import compute_logprob_mismatch
 
@@ -192,6 +194,7 @@ def sync_lora_to_vllm(trainer_model, llm, is_fp8: bool) -> float:
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model-name", help="Original model ID when loading a cached path.")
     p.add_argument("--model", default="Qwen/Qwen3-1.7B")
     p.add_argument("--mode", choices=("baseline", "bitwise", "flashrl_fp8"), default="bitwise")
     p.add_argument("--dataset", default="openai/gsm8k")
@@ -205,11 +208,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--lora-rank", type=int, default=32)
     p.add_argument("--lora-alpha", type=int, default=64)
-    p.add_argument(
+    sampling = p.add_mutually_exclusive_group()
+    sampling.add_argument("--no-is", action="store_true", help="Use unit policy weights.")
+    sampling.add_argument(
         "--tis-clip",
         type=float,
         default=2.0,
-        help="FlashRL TIS ratio clip threshold (<=0 disables clipping).",
+        help="FlashRL TIS ratio clip threshold (0 keeps raw importance ratios).",
     )
     p.add_argument("--format-bonus", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=42)
@@ -217,7 +222,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--eval-samples", type=int, default=0, help="Held-out GSM8K test samples (0=skip).")
     p.add_argument("--save-lora", action="store_true", help="Save trained LoRA weights to out-dir/checkpoints.")
     p.add_argument("--out-dir", type=Path, default=Path("results"))
-    return p.parse_args()
+    args = p.parse_args()
+    if not math.isfinite(args.tis_clip) or args.tis_clip < 0:
+        p.error("--tis-clip must be finite and nonnegative")
+    if args.no_is:
+        args.tis_clip = 0.0
+    return args
 
 
 def main() -> None:
@@ -273,14 +283,16 @@ def main() -> None:
             bias="none",
         )
         peft_model = get_peft_model(base_model, lora_cfg)
+    if any(p.dtype != torch.float32 for p in peft_model.parameters() if p.requires_grad):
+        raise RuntimeError("Expected FP32 master parameters for LoRA")
     optimizer = torch.optim.AdamW(
         [p for p in peft_model.parameters() if p.requires_grad],
         lr=args.lr,
         weight_decay=0.01,
     )
 
-    slug = args.model.rstrip("/").split("/")[-1].lower()
-    run_tag = f"{args.mode}_notis" if (args.mode == "flashrl_fp8" and tis_clip is None) else args.mode
+    slug = (args.model_name or args.model).rstrip("/").split("/")[-1].lower()
+    run_tag = sampling_tag(args.mode, tis_clip, args.no_is)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     log_path = args.out_dir / f"grpo_{slug}_{run_tag}.jsonl"
     summary_path = args.out_dir / f"grpo_{slug}_{run_tag}_summary.json"
@@ -388,6 +400,7 @@ def main() -> None:
                 adv_t,
                 mask_t,
                 tis_clip=tis_clip,
+                no_is=args.no_is,
             )
             (loss / max(len(trajectories), 1)).backward()
             loss_accum += m["pg_loss"]
@@ -462,6 +475,8 @@ def main() -> None:
         "mode": args.mode,
         "env": applied_env,
         "tis_clip": tis_clip,
+        "is_mode": "disabled" if args.no_is else ("clipped" if tis_clip else "raw"),
+        "adapter_dtype": "float32",
         "steps": args.steps,
         "batch_size": args.batch_size,
         "group_size": args.group_size,
