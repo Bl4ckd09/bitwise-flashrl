@@ -40,9 +40,12 @@ app = modal.App("bitwise-flashrl-eval-bf16")
     timeout=1200,
     retries=0,
 )
-def run_eval_bf16(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict:
-    out_path = Path("/results/eval_bf16_fair_v2_qwen3-8b.json")
-    env = dict(os.environ)
+def run_eval_bf16(
+    source: dict, model: str = "Qwen/Qwen3-8B", eval_samples: int = 200,
+    training_run: str = "", training_digest: str = "",
+) -> dict:
+    out_path = Path("/results/runs") / source["run_id"] / "bf16.json"
+    env = dict(os.environ, FLASHRL_SOURCE=json.dumps(source))
     env["PYTHONPATH"] = "/app/src"
     subprocess.run(
         [
@@ -52,6 +55,7 @@ def run_eval_bf16(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict
             model,
             "--eval-samples",
             str(eval_samples),
+            *(["--training-run", training_run, "--training-digest", training_digest] if training_run else []),
             "--out",
             str(out_path),
         ],
@@ -63,10 +67,15 @@ def run_eval_bf16(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict
 
 
 @app.local_entrypoint()
-def main(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> None:
-    report = run_eval_bf16.remote(model=model, eval_samples=eval_samples)
-    local_out = ROOT / "results" / "eval_bf16_fair_v2_qwen3-8b.json"
-    local_out.parent.mkdir(parents=True, exist_ok=True)
-    local_out.write_text(json.dumps(report, indent=2) + "\n")
+def main(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200, training_run: str = "") -> None:
+    from src.bitwise_flashrl.provenance import fingerprint, launch, save_local, training_summary
+
+    source = launch(ROOT, "eval_checkpoints_bf16.py", Path(__file__).name)
+    digest = fingerprint(training_summary(ROOT / "results/runs", training_run)) if training_run else ""
+    report = run_eval_bf16.remote(
+        source=source, model=model, eval_samples=eval_samples,
+        training_run=training_run, training_digest=digest,
+    )
+    local_out = save_local(ROOT, source, report, "bf16.json")
     print(f"Saved report to {local_out}")
     print(json.dumps(report, indent=2))

@@ -17,6 +17,7 @@ os.environ["VLLM_BATCH_INVARIANT"] = "1"
 os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
 
 from bitwise_flashrl.bitwise_qwen3 import BitwiseQwen3ForCausalLM
+from bitwise_flashrl.provenance import begin, fingerprint, model_revision, write_report
 from bitwise_flashrl.metrics import compute_logprob_mismatch
 
 
@@ -24,6 +25,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", default="Qwen/Qwen3-1.7B")
     p.add_argument("--prompts", type=Path, default=Path("prompts_math.json"))
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--max-tokens", type=int, default=256)
     p.add_argument("--lora-rank", type=int, default=32)
     p.add_argument("--lora-alpha", type=float, default=64.0)
@@ -33,11 +35,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    provenance = begin(__file__, args)
     import torch
     import torch.nn.functional as F
     from transformers import AutoModelForCausalLM
     from vllm import LLM, SamplingParams
 
+    torch.manual_seed(args.seed)
     items = json.loads(args.prompts.read_text())
     prompts = [item["prompt"] for item in items]
 
@@ -45,11 +49,11 @@ def main() -> None:
     llm = LLM(
         model=args.model,
         dtype="bfloat16",
-        seed=42,
+        seed=args.seed,
         gpu_memory_utilization=0.40,
         enable_sleep_mode=True,
     )
-    sampling = SamplingParams(temperature=0.0, max_tokens=args.max_tokens, seed=42, logprobs=1)
+    sampling = SamplingParams(temperature=0.0, max_tokens=args.max_tokens, seed=args.seed, logprobs=1)
     outputs = llm.generate(prompts, sampling)
 
     rollout_records = []
@@ -82,6 +86,7 @@ def main() -> None:
     torch.cuda.empty_cache()
 
     hf_model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16, device_map="cuda")
+    provenance["model_revision"] = model_revision(args.model, hf_model.config)
     trainer = BitwiseQwen3ForCausalLM(hf_model, lora_rank=args.lora_rank, lora_alpha=args.lora_alpha)
     del hf_model
     torch.cuda.empty_cache()
@@ -157,7 +162,10 @@ def main() -> None:
 
     step1_stats = compute_logprob_mismatch(roll1, train1)
 
+    provenance["prompts_sha256"] = fingerprint(prompts)
     report = {
+        "provenance": provenance,
+        "checkpoint_sha256": None,
         "model": args.model,
         "lora_rank": args.lora_rank,
         "elapsed_sec": time.perf_counter() - t0,
@@ -175,9 +183,8 @@ def main() -> None:
     }
 
     slug = args.model.rstrip("/").split("/")[-1].lower()
-    out_path = args.out or Path("results") / f"kl0_verify_{slug}.json"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(report, indent=2) + "\n")
+    out_path = args.out or Path("results/runs") / provenance["run_id"] / f"kl0_verify_{slug}.json"
+    write_report(out_path, report)
     print(json.dumps(report, indent=2))
 
 

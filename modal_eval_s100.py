@@ -39,9 +39,9 @@ app = modal.App("bitwise-flashrl-eval-s100")
     timeout=1200,
     retries=0,
 )
-def run_eval_s100(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict:
-    out_path = Path("/results/eval_bf16_fair_s100_qwen3-8b.json")
-    env = dict(os.environ)
+def run_eval_s100(source: dict, model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict:
+    out_path = Path("/results/runs") / source["run_id"] / "bf16_s100.json"
+    env = dict(os.environ, FLASHRL_SOURCE=json.dumps(source))
     env["PYTHONPATH"] = "/app/src"
     subprocess.run(
         [
@@ -65,9 +65,10 @@ def run_eval_s100(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> dict
 
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-8B", eval_samples: int = 200) -> None:
-    report = run_eval_s100.remote(model=model, eval_samples=eval_samples)
-    local_out = ROOT / "results" / "eval_bf16_fair_s100_qwen3-8b.json"
-    local_out.parent.mkdir(parents=True, exist_ok=True)
-    local_out.write_text(json.dumps(report, indent=2) + "\n")
+    from src.bitwise_flashrl.provenance import launch, save_local
+
+    source = launch(ROOT, "eval_checkpoints_bf16.py", Path(__file__).name)
+    report = run_eval_s100.remote(source=source, model=model, eval_samples=eval_samples)
+    local_out = save_local(ROOT, source, report, "bf16_s100.json")
     print(f"Saved report to {local_out}")
     print(json.dumps(report, indent=2))

@@ -1,6 +1,6 @@
 # bitwise-flashrl
 
-> The tables and plots below predate FP32 master weights in the bitwise trainer. Historical `_notis` runs used raw importance ratios with a numerical log ratio bound of 20. Use `--tis-clip 0` for that mode, a positive cap for clipped ratios, or `--no-is` for unit weights. No historical score measures the unit weight mode. The `KL = 0` GPU check was repeated after the FP32 change on 27 December 2026 with vLLM 0.36.0. Qwen3-1.7B and Qwen3-8B both matched on every token, before and after one LoRA step and weight sync.
+> The tables and plots below predate FP32 master weights in the bitwise trainer. Historical `_notis` runs used raw importance ratios with a numerical log ratio bound of 20. Use `--tis-clip 0` for that mode, a positive cap for clipped ratios, or `--no-is` for unit weights. No historical score measures the unit weight mode. [PR #6](https://github.com/Bl4ckd09/bitwise-flashrl/pull/6) reports a one-step `KL = 0` recheck on 27 December 2026 with vLLM 0.36.0. The repository contains no run manifest linking that result to the FP32 code.
 
 Single-H100 LoRA GRPO benchmark comparing exact bitwise parity (`KL = 0.0`) against FP8 quantized rollouts with Token-level Importance Sampling (TIS) clipping on Qwen3.
 
@@ -31,7 +31,7 @@ Running the same 40-step Qwen3-8B LoRA GRPO setup with `--eval-samples 200` acro
 | FlashRL FP8 + TIS (`tis_clip=2.0`) | 45.0% (45 / 45 / 45) | 76.0 / 59.0 / 72.0 | 69.0% +/- 7.3% | 3375 (1.44x) | `3.74e-3` (`17.82`) |
 | FlashRL FP8 raw IS (`tis_clip=None`) | 45.0% (45 / 45 / 45) | 73.0 / 68.5 / 66.5 | 69.3% +/- 2.7% | 3342 (1.42x) | `3.69e-3` (`28.69`) |
 
-Three findings stand out from the 3-seed replication. First, baseline BF16 and Bitwise KL=0 reach the same accuracy within seed variance (76.8% vs 76.3%), while Bitwise KL=0 eliminates base eval jitter (51.0% on all three runs vs 46-50% in baseline) and holds exact `0.0` KL across ~1.94M generated tokens at a 14% rollout cost. Second, `tis_clip=2.0` did not beat unclipped FP8 on 40-step GSM8K across 3 seeds (69.0% vs 69.3%), showing the single-seed +3.0 pt gap on seed 42 was seed variance. Third, the ~7-point gap between BF16 and FP8 eval comes mostly from FP8 serving quantization rather than degraded LoRA weights, as shown in the fair BF16 checkpoint eval below.
+Across the three runs, Bitwise recorded zero KL over 1,916,556 generated tokens. Its mean accuracy was 76.3% versus 76.8% for baseline BF16, at 14% lower rollout throughput. Clipped FP8 led raw IS by 3 points on seed 42 but trailed by 0.3 points on average. The common BF16 evaluation below covers seed 42 only.
 
 ## Fair BF16 eval of saved LoRA checkpoints (seed 42, GSM8K test n=200)
 
@@ -44,7 +44,7 @@ Merging each seed-42 LoRA checkpoint into the same BF16 Qwen3-8B weights and eva
 | FlashRL FP8 + TIS LoRA | 76.0% (152/200) | 74.5% (149/200) | +23.5 pt |
 | FlashRL FP8 raw IS LoRA | 73.0% (146/200) | 79.0% (158/200) | +28.0 pt |
 
-Evaluating `flashrl_fp8_notis` in BF16 lifted its accuracy from 73.0% to 79.0% (within 1 point of Bitwise KL=0), confirming that FP8 rollout training learned nearly identical math improvements while running 1.44x faster.
+On seed 42, evaluating the raw IS checkpoint in BF16 raised accuracy from 73.0% to 79.0%. In the same seed's training runs with held-out evaluation, raw IS rollouts averaged 3,149 tokens/s versus 2,063 for Bitwise (1.53x). The 1.44x figure in the three-seed table compares clipped FP8 with baseline BF16. These ratios measure rollout throughput only.
 
 ## Long-CoT MATH-500 benchmark (40 steps, 2048 tokens)
 
@@ -127,7 +127,7 @@ Run local CPU unit tests (reward extraction, GRPO group advantages, TIS clipping
 uv run --extra dev pytest
 ```
 
-Four of the 15 tests need PyTorch and are skipped without it.
+The sampling and FP32 update tests require PyTorch. Check the skip count before reporting a full pass.
 
 Run the static logprob-diff checks, `KL = 0` verification, and 40-step GRPO runs on Modal H100 (pinned via `.modal-profile`):
 
@@ -148,6 +148,18 @@ modal-pick run modal_grpo.py --model Qwen/Qwen3-8B --mode flashrl_fp8 --steps 40
 # Regenerate the 3-panel plot from saved JSON summaries
 python scripts/plot_results.py
 ```
+
+### Linking a new training run to BF16 evaluation
+
+Run from a clean Git checkout. Add `--save-lora` to a GRPO run to keep its adapter. Each launch saves a local report under `results/runs/<run-id>/`. To evaluate that adapter on the same Modal volume, replace `RUN_ID` below with the training directory name.
+
+```bash
+modal-pick run modal_eval_bf16.py --model Qwen/Qwen3-8B --training-run RUN_ID
+```
+
+The worker checks the uploaded Python sources against the launch manifest. Reports include the Git commit, parsed arguments, seed, package versions and input hashes. Keep the local training report. Linked evaluation compares it with the remote summary and checks the base model revision and adapter digest before loading the adapter. Without a run ID the evaluator reads legacy checkpoints and marks their training source as unverified. KL checks perform one update in memory and save no adapter.
+
+These hashes detect mismatches. They cannot authenticate the person or machine that wrote a report. The plot script reads the original historical filenames.
 
 ## Repo layout
 
