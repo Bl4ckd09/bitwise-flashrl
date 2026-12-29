@@ -8,3 +8,5 @@ build/
 results/*.json
 checkpoints_s100/
 *.log
+
+results/runs/

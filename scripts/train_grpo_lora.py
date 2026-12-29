@@ -17,6 +17,7 @@ from pathlib import Path
 import random
 import time
 
+from bitwise_flashrl.provenance import begin, fingerprint, model_revision, sha, write_report
 from bitwise_flashrl.grpo import (
     compute_group_advantages,
     extract_boxed,
@@ -99,7 +100,7 @@ def evaluate_heldout(llm, eval_rows: list[dict[str, str]], max_tokens: int, seed
     correct = 0
     boxed = 0
     total_tokens = 0
-    for out, gold in zip(outputs, golds):
+    for out, gold in zip(outputs, golds, strict=True):
         seq = out.outputs[0]
         total_tokens += len(seq.token_ids)
         if extract_boxed(seq.text) is not None:
@@ -232,6 +233,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    provenance = begin(__file__, args)
+    out_dir = args.out_dir / "runs" / provenance["run_id"]
+    out_dir.mkdir(parents=True, exist_ok=False)
     applied_env = configure_env(args.mode)
     tis_clip = args.tis_clip if args.tis_clip > 0 else None
 
@@ -243,6 +247,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     data = load_math_dataset(args.dataset, args.prompts, args.dataset_limit, args.seed)
+    provenance["train_rows_sha256"] = fingerprint(data)
     is_fp8 = args.mode == "flashrl_fp8"
 
     llm_kwargs = dict(
@@ -261,6 +266,7 @@ def main() -> None:
         dtype=torch.bfloat16,
         device_map="cuda",
     )
+    provenance["model_revision"] = model_revision(args.model, base_model.config)
     use_bitwise_trainer = args.mode == "bitwise"
     if use_bitwise_trainer:
         from bitwise_flashrl.bitwise_qwen3 import BitwiseQwen3ForCausalLM
@@ -293,11 +299,8 @@ def main() -> None:
 
     slug = (args.model_name or args.model).rstrip("/").split("/")[-1].lower()
     run_tag = sampling_tag(args.mode, tis_clip, args.no_is)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    log_path = args.out_dir / f"grpo_{slug}_{run_tag}.jsonl"
-    summary_path = args.out_dir / f"grpo_{slug}_{run_tag}_summary.json"
-    if log_path.exists():
-        log_path.unlink()
+    log_path = out_dir / f"grpo_{slug}_{run_tag}.jsonl"
+    summary_path = out_dir / f"grpo_{slug}_{run_tag}_summary.json"
 
     step_records: list[dict] = []
     eval_before = None
@@ -337,7 +340,7 @@ def main() -> None:
         correct_count = 0
         total_gen_tokens = 0
 
-        for out, gold in zip(outputs, golds):
+        for out, gold in zip(outputs, golds, strict=True):
             prompt_ids = list(out.prompt_token_ids)
             for seq in out.outputs:
                 gen_ids = list(seq.token_ids)
@@ -463,15 +466,21 @@ def main() -> None:
 
     ckpt_path = None
     if args.save_lora:
-        ckpt_dir = args.out_dir / "checkpoints"
+        ckpt_dir = out_dir / "checkpoints"
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         ckpt_file = ckpt_dir / f"lora_{slug}_{run_tag}_s{args.steps}.pt"
         lora_sd = {k: v.detach().cpu() for k, v in peft_model.named_parameters() if v.requires_grad}
         torch.save(lora_sd, ckpt_file)
         ckpt_path = str(ckpt_file)
 
+    total_sec = time.perf_counter() - run_t0
+    provenance["eval_rows_sha256"] = fingerprint(eval_rows) if eval_rows else None
     summary = {
+        "provenance": provenance,
+        "checkpoint_sha256": sha(ckpt_file.read_bytes()) if ckpt_path else None,
         "model": args.model,
+        "requested_model": args.model_name or args.model,
+        "run_tag": run_tag,
         "mode": args.mode,
         "env": applied_env,
         "tis_clip": tis_clip,
@@ -481,7 +490,7 @@ def main() -> None:
         "batch_size": args.batch_size,
         "group_size": args.group_size,
         "lora_rank": args.lora_rank,
-        "total_sec": time.perf_counter() - run_t0,
+        "total_sec": total_sec,
         "mean_rollout_tok_per_sec": sum(r["rollout_tok_per_sec"] for r in step_records) / len(step_records),
         "mean_kl_k3": sum(r["mismatch"]["kl_k3"] for r in step_records) / len(step_records),
         "max_abs_diff": max(r["mismatch"]["max_abs_diff"] for r in step_records),
@@ -492,7 +501,7 @@ def main() -> None:
         "lora_checkpoint": ckpt_path,
         "steps_log": step_records,
     }
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n")
+    write_report(summary_path, summary)
     print(json.dumps({k: v for k, v in summary.items() if k != "steps_log"}, indent=2))
 
 

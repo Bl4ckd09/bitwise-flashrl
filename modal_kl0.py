@@ -45,15 +45,15 @@ app = modal.App("bitwise-flashrl-kl0")
     timeout=1200,
     retries=0,
 )
-def run_kl0(model: str = "Qwen/Qwen3-1.7B", max_tokens: int = 256) -> dict:
+def run_kl0(source: dict, model: str = "Qwen/Qwen3-1.7B", max_tokens: int = 256) -> dict:
     resolved_model = model
     cached = CACHED_MODELS.get(model)
     if cached and Path(cached).is_dir():
         resolved_model = cached
 
     slug = model.split("/")[-1].lower()
-    out_path = Path("/results") / f"kl0_verify_{slug}.json"
-    env = dict(os.environ)
+    out_path = Path("/results/runs") / source["run_id"] / f"kl0_verify_{slug}.json"
+    env = dict(os.environ, FLASHRL_SOURCE=json.dumps(source))
     env["PYTHONPATH"] = "/app/src"
     subprocess.run(
         [
@@ -79,10 +79,11 @@ def run_kl0(model: str = "Qwen/Qwen3-1.7B", max_tokens: int = 256) -> dict:
 
 @app.local_entrypoint()
 def main(model: str = "Qwen/Qwen3-1.7B", max_tokens: int = 256) -> None:
-    report = run_kl0.remote(model=model, max_tokens=max_tokens)
+    from src.bitwise_flashrl.provenance import launch, save_local
+
+    source = launch(ROOT, "verify_bitwise_kl0.py", Path(__file__).name)
+    report = run_kl0.remote(source=source, model=model, max_tokens=max_tokens)
     slug = model.split("/")[-1].lower()
-    local_out = ROOT / "results" / f"kl0_verify_{slug}.json"
-    local_out.parent.mkdir(parents=True, exist_ok=True)
-    local_out.write_text(json.dumps(report, indent=2) + "\n")
+    local_out = save_local(ROOT, source, report, f"kl0_verify_{slug}.json")
     print(f"Saved report to {local_out}")
     print(json.dumps(report, indent=2))

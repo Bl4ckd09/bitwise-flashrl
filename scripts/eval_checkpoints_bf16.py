@@ -9,6 +9,7 @@ the same 200 held-out GSM8K test problems greedily (temp=0, max_tokens=1024).
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ import time
 os.environ["VLLM_BATCH_INVARIANT"] = "1"
 os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
 
+from bitwise_flashrl.provenance import (
+    begin, checkpoint_bytes, fingerprint, model_revision, training_checkpoint, write_report,
+)
 from bitwise_flashrl.grpo import extract_boxed, math_reward, normalize_answer
 
 
@@ -68,18 +72,18 @@ def parse_lora_pairs(sd: dict) -> dict[str, tuple]:
     return result
 
 
-def eval_vllm(llm, rows: list[dict[str, str]], max_tokens: int) -> dict:
+def eval_vllm(llm, rows: list[dict[str, str]], max_tokens: int, seed: int) -> dict:
     from vllm import SamplingParams
 
     t0 = time.perf_counter()
     prompts = [r["prompt"] for r in rows]
     golds = [r["answer"] for r in rows]
-    sp = SamplingParams(temperature=0.0, max_tokens=max_tokens, seed=42)
+    sp = SamplingParams(temperature=0.0, max_tokens=max_tokens, seed=seed)
     outputs = llm.generate(prompts, sp)
     correct = 0
     boxed = 0
     total_tokens = 0
-    for out, gold in zip(outputs, golds):
+    for out, gold in zip(outputs, golds, strict=True):
         seq = out.outputs[0]
         total_tokens += len(seq.token_ids)
         if extract_boxed(seq.text) is not None:
@@ -99,61 +103,91 @@ def eval_vllm(llm, rows: list[dict[str, str]], max_tokens: int) -> dict:
     }
 
 
+def legacy_checkpoints(directory: Path):
+    ckpts = [
+        ("bitwise_kl0", directory / "lora_qwen3-8b_bitwise_s40.pt"),
+        ("flashrl_fp8_tis", directory / "lora_qwen3-8b_flashrl_fp8_s40.pt"),
+        ("flashrl_fp8_notis", directory / "lora_qwen3-8b_flashrl_fp8_notis_s40.pt"),
+    ]
+    # Include explicitly tagged sampling runs alongside legacy checkpoints.
+    for pattern in ("*_clip*", "*_raw_is", "*_no_is"):
+        for path in sorted(directory.glob(f"lora_qwen3-8b_{pattern}_s40.pt")):
+            ckpts.append((path.stem, path))
+    if not any(p.is_file() for _, p in ckpts):
+        ckpts = [(p.stem, p) for p in sorted(directory.glob("*.pt"))]
+    return [(tag, path) for tag, path in ckpts if path.is_file()]
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", default="Qwen/Qwen3-8B")
     p.add_argument("--ckpt-dir", type=Path, default=Path("/results/grpo/checkpoints"))
+    p.add_argument("--training-run", help="Select one saved GRPO run by ID instead of legacy files")
+    p.add_argument("--training-digest", help="Canonical SHA-256 of the local training report")
+    p.add_argument("--seed", type=int, default=42)
     p.add_argument("--eval-samples", type=int, default=200)
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--lora-alpha", type=float, default=64.0)
-    p.add_argument("--out", type=Path, default=Path("/results/eval_bf16_fair_v2_qwen3-8b.json"))
+    p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
+    provenance = begin(__file__, args)
+    output = args.out or Path("results/runs") / provenance["run_id"] / "bf16.json"
+    binding = {}
+    if bool(args.training_run) != bool(args.training_digest):
+        p.error("Provide both --training-run and --training-digest")
+    if args.training_run:
+        path, binding = training_checkpoint(
+            args.ckpt_dir.parent / "runs", args.training_run,
+            args.model, args.lora_alpha, args.training_digest,
+        )
+        ckpts = [(args.training_run, path)]
+    else:
+        # The original volume contains unbound, pre-provenance checkpoints.
+        ckpts = legacy_checkpoints(args.ckpt_dir)
+    if not ckpts:
+        raise ValueError("No matching checkpoints")
 
     import torch
     from transformers import AutoModelForCausalLM
     from vllm import LLM
 
     eval_rows = load_gsm8k_test(args.eval_samples)
+    if not eval_rows or len(eval_rows) != args.eval_samples:
+        raise ValueError("Incomplete evaluation sample")
+    provenance["eval_rows_sha256"] = fingerprint(eval_rows)
 
     # Load clean BF16 base state dict on CPU for exact merging
-    hf_model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16, device_map="cpu")
+    hf_model = AutoModelForCausalLM.from_pretrained(
+        args.model, revision=binding.get("model_revision"), dtype=torch.bfloat16, device_map="cpu"
+    )
+    provenance["model_revision"] = model_revision(args.model, hf_model.config)
+    if binding and provenance["model_revision"] != binding["model_revision"]:
+        raise ValueError("Evaluation base model differs from training")
     base_sd = {k: v.detach().clone() for k, v in hf_model.state_dict().items()}
     del hf_model
 
     llm = LLM(
         model=args.model,
+        revision=provenance["model_revision"],
         dtype="bfloat16",
-        seed=42,
+        seed=args.seed,
         gpu_memory_utilization=0.65,
     )
 
-    results = {"model": args.model, "eval_samples": args.eval_samples, "eval_precision": "bf16_bitwise", "runs": {}}
+    results = {"provenance": provenance, "model": args.model, "eval_samples": args.eval_samples, "eval_precision": "bf16_bitwise", "runs": {}}
 
     # 1. Base model (no LoRA)
-    base_res = eval_vllm(llm, eval_rows, args.max_tokens)
+    base_res = eval_vllm(llm, eval_rows, args.max_tokens, args.seed)
     results["runs"]["base_bf16"] = base_res
     print(f"[base_bf16] acc={base_res['accuracy']:.4f} ({base_res['correct']}/{base_res['num_samples']})", flush=True)
 
-    # 2. Each saved LoRA checkpoint merged into BF16 and evaluated on the exact same BF16 engine
-    ckpts = [
-        ("bitwise_kl0", args.ckpt_dir / "lora_qwen3-8b_bitwise_s40.pt"),
-        ("flashrl_fp8_tis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_s40.pt"),
-        ("flashrl_fp8_notis", args.ckpt_dir / "lora_qwen3-8b_flashrl_fp8_notis_s40.pt"),
-    ]
-    # Include explicitly tagged sampling runs alongside legacy checkpoints.
-    for pattern in ("*_clip*", "*_raw_is", "*_no_is"):
-        for path in sorted(args.ckpt_dir.glob(f"lora_qwen3-8b_{pattern}_s40.pt")):
-            ckpts.append((path.stem, path))
-    if not any(p.is_file() for _, p in ckpts):
-        ckpts = [(p.stem, p) for p in sorted(args.ckpt_dir.glob("*.pt"))]
-
     for tag, path in ckpts:
-        if not path.is_file():
-            print(f"[skip] missing checkpoint {path}", flush=True)
-            continue
-        lora_sd = torch.load(path, map_location="cpu", weights_only=True)
+        raw, checksum = checkpoint_bytes(path, binding.get("checkpoint_sha256"))
+        lora_sd = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+        del raw
         pairs = parse_lora_pairs(lora_sd)
-        assert len(pairs) > 0, f"Parsed 0 LoRA pairs from {path} (keys sample: {list(lora_sd.keys())[:4]})"
+        if not pairs or len(pairs) * 2 != len(lora_sd) or not pairs.keys() <= base_sd.keys():
+            raise ValueError("Incomplete or incompatible LoRA pairs")
 
         merged_weights = []
         for k, base_w in base_sd.items():
@@ -172,9 +206,12 @@ def main() -> None:
         del merged_weights
         torch.cuda.empty_cache()
 
-        res = eval_vllm(llm, eval_rows, args.max_tokens)
+        res = eval_vllm(llm, eval_rows, args.max_tokens, args.seed)
         res["num_merged_lora_layers"] = len(pairs)
+        res.update(binding)
         res["checkpoint"] = str(path)
+        res["checkpoint_sha256"] = checksum
+        res["training_source"] = "linked" if binding else "legacy_unverified"
         results["runs"][tag] = res
         print(
             f"[{tag} -> bf16 eval] acc={res['accuracy']:.4f} ({res['correct']}/{res['num_samples']}) "
@@ -182,8 +219,7 @@ def main() -> None:
             flush=True,
         )
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(results, indent=2) + "\n")
+    write_report(output, results)
     print(json.dumps(results, indent=2))
 
 

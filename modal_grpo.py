@@ -52,6 +52,7 @@ app = modal.App("bitwise-flashrl-grpo")
     retries=0,
 )
 def run_grpo(
+    source: dict,
     model: str = "Qwen/Qwen3-1.7B",
     mode: str = "bitwise",
     dataset: str = "openai/gsm8k",
@@ -113,13 +114,13 @@ def run_grpo(
     if use_local_prompts:
         cmd.extend(["--prompts", "/app/prompts_math.json"])
 
-    env = dict(os.environ)
+    env = dict(os.environ, FLASHRL_SOURCE=json.dumps(source))
     env["PYTHONPATH"] = "/app/src"
     subprocess.run(cmd, check=True, env=env)
     RESULTS_VOL.commit()
 
     run_tag = sampling_tag(mode, 2.0 if tis_clip is None else tis_clip, no_is)
-    summary_path = out_dir / f"grpo_{slug}_{run_tag}_summary.json"
+    summary_path = out_dir / "runs" / source["run_id"] / f"grpo_{slug}_{run_tag}_summary.json"
     report = json.loads(summary_path.read_text())
     report["requested_model"] = model
     report["run_tag"] = run_tag
@@ -146,7 +147,11 @@ def main(
     import math
     if tis_clip is not None and (no_is or not math.isfinite(tis_clip) or tis_clip < 0):
         raise ValueError("Choose --no-is or a finite, nonnegative --tis-clip")
+    from src.bitwise_flashrl.provenance import launch, save_local
+
+    source = launch(ROOT, "train_grpo_lora.py", Path(__file__).name)
     report = run_grpo.remote(
+        source=source,
         model=model,
         mode=mode,
         dataset=dataset,
@@ -167,9 +172,7 @@ def main(
     ds_tag = f"_{dataset.split('/')[-1].lower()}" if dataset != "openai/gsm8k" else ""
     seed_tag = f"_seed{seed}" if seed != 42 else ""
     eval_suffix = f"_eval{eval_samples}" if eval_samples > 0 else ""
-    local_out = ROOT / "results" / f"grpo_{slug}_{run_tag}{ds_tag}{seed_tag}_s{steps}_t{max_tokens}{eval_suffix}_summary.json"
-    local_out.parent.mkdir(parents=True, exist_ok=True)
-    local_out.write_text(json.dumps(report, indent=2) + "\n")
+    local_out = save_local(ROOT, source, report, f"grpo_{slug}_{run_tag}{ds_tag}{seed_tag}_s{steps}_t{max_tokens}{eval_suffix}_summary.json")
     print(f"Saved summary to {local_out}")
     print(
         json.dumps(
