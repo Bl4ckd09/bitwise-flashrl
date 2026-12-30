@@ -86,22 +86,21 @@ def grpo_tis_loss(
     advantages: Sequence[float],
     mask: Sequence[bool | int] | None = None,
     tis_clip: float | None = 2.0,
+    *,
+    no_is: bool = False,
 ) -> tuple[float, float]:
-    """Compute scalar GRPO surrogate loss with optional FlashRL TIS clipping.
+    """Return the trainer's mean policy loss (without KL) and clipped fraction.
 
-    Uses Token-level Importance Sampling (TIS) ratio = exp(logp_train - logp_rollout),
-    clamped to [0, tis_clip] when tis_clip is set, to stabilize FP8 rollout mismatch.
-
-    Returns:
-        (mean_loss, clipped_fraction)
+    Each token contributes -weight * advantage * logp_train. With tis_clip=None
+    use raw ratios, or pass no_is=True as well for unit weights.
     """
     n_total = len(logp_train)
     if len(logp_rollout) != n_total or len(advantages) != n_total:
         raise ValueError("logp_train, logp_rollout, and advantages must have equal length.")
     if mask is not None and len(mask) != n_total:
         raise ValueError("mask must match sequence length.")
-    if tis_clip is not None and tis_clip <= 0.0:
-        raise ValueError("tis_clip must be positive or None.")
+    if tis_clip is not None and (no_is or not math.isfinite(tis_clip) or tis_clip <= 0):
+        raise ValueError("Use a finite positive clip or None for raw or disabled IS")
 
     losses: list[float] = []
     clipped = 0
@@ -109,14 +108,14 @@ def grpo_tis_loss(
         if mask is not None and not bool(mask[idx]):
             continue
         diff = float(logp_train[idx]) - float(logp_rollout[idx])
-        ratio = math.exp(max(min(diff, 40.0), -40.0))
+        ratio = 1.0 if no_is else math.exp(max(min(diff, 20.0), -20.0))
         if tis_clip is not None and ratio > tis_clip:
             ratio = tis_clip
             clipped += 1
-        losses.append(-ratio * float(advantages[idx]))
+        losses.append(-ratio * float(advantages[idx]) * float(logp_train[idx]))
 
     if not losses:
-        raise ValueError("No active tokens after applying mask.")
+        return 0.0, 0.0
 
     return sum(losses) / len(losses), clipped / len(losses)
 
