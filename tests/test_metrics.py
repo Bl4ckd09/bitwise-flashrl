@@ -66,3 +66,29 @@ def test_invalid_inputs_raise() -> None:
         compute_logprob_mismatch([-1.0], [-1.0], mask=[0])
     with pytest.raises(ValueError):
         grpo_tis_loss([-1.0], [-1.0], [1.0], tis_clip=0.0)
+
+
+@pytest.mark.parametrize("clip,disabled", [(2., False), (None, False), (None, True)])
+def test_reference_matches_trainer(clip, disabled):
+    torch = pytest.importorskip("torch")
+    from bitwise_flashrl.grpo import grpo_tis_loss_torch
+
+    inputs = ([-2., -32., -3., -1.], [-32., -2., -3., -9.], [1., -2., 0.5, 8.], [1, 1, 1, 0])
+    loss, metrics = grpo_tis_loss_torch(
+        *(torch.tensor(v, dtype=torch.float64) for v in inputs), tis_clip=clip, no_is=disabled
+    )
+    actual = grpo_tis_loss(*inputs, tis_clip=clip, no_is=disabled)
+    assert actual == pytest.approx((loss.item(), metrics["tis_clip_frac"]))
+
+
+def test_reference_policy_gradient_and_bounds():
+    assert grpo_tis_loss([-2.], [-2.], [1.]) == (2., 0.)
+    assert grpo_tis_loss([-2.], [-2.], [1.], mask=[0]) == (0., 0.)
+    for diff in (-30., 30.):
+        loss, _ = grpo_tis_loss([-32.], [-32. - diff], [1.], tis_clip=None)
+        assert loss == pytest.approx(32 * math.exp(math.copysign(20., diff)), abs=0)
+    for clip in (float("nan"), float("inf"), -1.):
+        with pytest.raises(ValueError):
+            grpo_tis_loss([-2.], [-2.], [1.], tis_clip=clip)
+    with pytest.raises(ValueError):
+        grpo_tis_loss([-2.], [-2.], [1.], no_is=True)

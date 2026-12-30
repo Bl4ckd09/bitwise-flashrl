@@ -121,20 +121,37 @@ def evaluate_heldout(llm, eval_rows: list[dict[str, str]], max_tokens: int, seed
 
 
 def extract_merged_hf_weights(peft_model) -> list[tuple[str, object]]:
-    """Merge LoRA adapters temporarily and return HF-named (name, tensor) pairs."""
-    peft_model.merge_adapter()
-    weights: list[tuple[str, object]] = []
-    try:
-        for name, param in peft_model.named_parameters():
+    """Export the trainer's single linear LoRA adapter without modifying BF16 bases."""
+    import torch
+    from peft.tuners.lora import LoraLayer
+
+    base = peft_model.get_base_model()
+    layers = {
+        f"{name}.base_layer.weight": layer
+        for name, layer in base.named_modules() if isinstance(layer, LoraLayer)
+    }
+    if not layers:
+        raise ValueError("No PEFT LoRA layers to export")
+
+    weights = []
+    with torch.no_grad():
+        for name, param in base.named_parameters():
             if "lora_" in name:
                 continue
-            clean = name
-            if clean.startswith("base_model.model."):
-                clean = clean[len("base_model.model.") :]
-            clean = clean.replace(".base_layer.", ".")
-            weights.append((clean, param.detach().clone()))
-    finally:
-        peft_model.unmerge_adapter()
+            layer = layers.pop(name, None)
+            if layer is None:
+                value = param.detach().clone()
+            else:
+                if (layer.merged or layer.disable_adapters or layer.active_adapters != ["default"]
+                        or not isinstance(layer.get_base_layer(), torch.nn.Linear)
+                        or layer.use_dora.get("default", False)):
+                    raise ValueError(f"Expected one active, unmerged linear LoRA adapter at {name}")
+                # Adding and subtracting a delta in BF16 is lossy. Round only the
+                # exported copy, as in the standalone checkpoint evaluator.
+                value = (param + layer.get_delta_weight("default")).to(param.dtype)
+            weights.append((name.replace(".base_layer.", "."), value))
+    if layers:
+        raise ValueError(f"Missing base weights for LoRA layers: {list(layers)}")
     return weights
 
 
