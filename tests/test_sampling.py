@@ -43,3 +43,39 @@ def test_sampling_cli(monkeypatch):
         monkeypatch.setattr(sys, "argv", ["train", *args])
         with pytest.raises(SystemExit):
             parse()
+
+
+def collect(groups):
+    from types import SimpleNamespace as NS
+
+    script = Path(__file__).parents[1] / "scripts/train_grpo_lora.py"
+    collect_rollouts = runpy.run_path(str(script))["collect_rollouts"]
+    outputs = []
+    for i, answers in enumerate(groups):
+        seqs = [
+            NS(token_ids=[] if answer is None else [answer], text=rf"\boxed{{{answer}}}",
+               logprobs=[{answer: NS(logprob=-0.5)}])
+            for answer in answers
+        ]
+        outputs.append(NS(prompt_token_ids=[i], outputs=seqs))
+    return collect_rollouts(outputs, ["1"] * len(groups), group_size=4, format_bonus=0.0)
+
+
+def test_empty_rollouts_cannot_mix_prompts():
+    # Dropping one per prompt leaves 12 rewards, still divisible by four.
+    with pytest.raises(ValueError, match="empty completion"):
+        collect([[1, 1, 1, None], [2, 2, 2, None]] * 2)
+
+
+@pytest.mark.parametrize("sizes", [(3, 5), (5, 3), (0, 4)])
+def test_reject_wrong_per_prompt_counts(sizes):
+    with pytest.raises(ValueError, match="expected 4 completions"):
+        collect([[1] * size for size in sizes])
+
+
+def test_complete_rollouts_preserve_prompt_order_and_metrics():
+    trajectories, rewards, advantages, correct, tokens = collect([[1] * 4, [2, 1, 2, 1]])
+    assert [t["prompt_ids"] for t in trajectories] == [[0]] * 4 + [[1]] * 4
+    assert rewards == [1] * 4 + [0, 1, 0, 1]
+    assert advantages == pytest.approx([0] * 4 + [-1, 1, -1, 1])
+    assert (correct, tokens) == (6, 8)
