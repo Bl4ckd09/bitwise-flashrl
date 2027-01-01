@@ -29,6 +29,37 @@ def extract_boxed(text: str) -> str | None:
     return None
 
 
+_INTEGER = r"[+-]?(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)"
+_SCALAR = re.compile(rf"{_INTEGER}(?:\.\d+)?(?:\\?%|\\pi)?")
+_TEX_FRACTION = re.compile(rf"\\d?frac\{{({_INTEGER})\}}\{{({_INTEGER})\}}")
+_FRACTION = re.compile(rf"{_INTEGER}/{_INTEGER}")
+
+
+def _normalize_numbers(s: str) -> str:
+    # Split at spaced commas before compacting TeX whitespace. A comma in
+    # a tuple or another composite expression must never disappear.
+    parts = [
+        re.sub(r"(?<!\d) | (?!\d)", "", part)
+        for part in re.split(r" , ?|, ", s)
+    ]
+    if all(_SCALAR.fullmatch(part) for part in parts):
+        numbers = [part.replace(",", "") for part in parts]
+        joined = ",".join(numbers)
+        # Gold can be normalized twice. Preserve the list boundary if a
+        # second pass could mistake the result for a grouped number.
+        return ", ".join(numbers) if _SCALAR.fullmatch(joined) else joined
+
+    compact = ",".join(parts)
+    frac = _TEX_FRACTION.fullmatch(compact)
+    if not frac and not _FRACTION.fullmatch(compact):
+        return compact
+    if len(parts) > 1:
+        return ", ".join(parts)
+    if frac:
+        compact = f"{frac[1]}/{frac[2]}"
+    return compact.replace(",", "")
+
+
 def normalize_answer(ans: str | None) -> str:
     if ans is None:
         return ""
@@ -36,20 +67,7 @@ def normalize_answer(ans: str | None) -> str:
     # Strip outer \text{...}
     if s.startswith("\\text{") and s.endswith("}"):
         s = s[len("\\text{") : -1]
-    # Keep digit boundaries in mixed numbers and lists, but allow TeX spacing.
-    s = " ".join(s.split())
-    compact = re.sub(r"(?<!\d) | (?!\d)", "", s)
-    # Only an entire scalar can use thousands separators. Keep ambiguous
-    # spaced lists like "1, 250" distinct even if gold is normalized twice.
-    if re.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", compact):
-        if ", " in s or " ," in s:
-            return s
-        compact = compact.replace(",", "")
-    s = compact
-    # Normalize \frac{a}{b} -> a/b
-    frac = re.fullmatch(r"\\d?frac\{(-?\d+)\}\{(-?\d+)\}", s)
-    if frac:
-        s = f"{frac.group(1)}/{frac.group(2)}"
+    s = _normalize_numbers(" ".join(s.split()))
     # Normalize integer-valued decimals like "66.0" -> "66"
     if re.fullmatch(r"-?\d+\.0+", s):
         s = s.split(".", 1)[0]

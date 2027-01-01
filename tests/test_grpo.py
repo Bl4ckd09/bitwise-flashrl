@@ -35,6 +35,8 @@ def test_math_reward_scoring() -> None:
     ("1 1/2", "11/2"),
     ("12,34", "1234"),
     ("1,,250", "1250"),
+    ("1, 250/2", "1250/2"),
+    (r"\frac{1, 000}{3}", "1000/3"),
 ])
 def test_distinct_answers_keep_separators(answer, other):
     for pred, gold in [(answer, other), (other, answer)]:
@@ -51,9 +53,16 @@ def test_distinct_answers_keep_separators(answer, other):
     (r"\text{1,250}", "1250"),
     ("(1, 250)", "(1,250)"),
     (r"\frac{1}{ 2 }", "1/2"),
+    (r"\frac{1,000}{3}", "1000/3"),
+    ("1,000/2,000", "1000/2000"),
+    (r"1,000\pi", r"1000\pi"),
+    ("1,250%", "1250%"),
+    ("- 1 ,250", "-1, 250"),
+    ("1,250, 300", "1250,300"),
 ])
 def test_answer_formatting_equivalence(answer, expected):
     assert normalize_answer(answer) == expected
+    assert normalize_answer(expected) == expected
     assert math_reward(rf"\boxed{{{answer}}}", expected) == 1.0
 
 
