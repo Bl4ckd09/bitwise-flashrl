@@ -22,7 +22,7 @@ os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
 from bitwise_flashrl.provenance import (
     begin, checkpoint_bytes, fingerprint, model_revision, training_checkpoint, write_report,
 )
-from bitwise_flashrl.grpo import extract_boxed, math_reward, normalize_answer
+from bitwise_flashrl.grpo import extract_boxed, extract_last_boxed, math_reward, normalize_answer
 
 
 def load_gsm8k_test(n: int) -> list[dict[str, str]]:
@@ -108,7 +108,7 @@ def eval_vllm(llm, rows: list[dict[str, str]], max_tokens: int, seed: int) -> di
     for out, gold in zip(outputs, golds, strict=True):
         seq = out.outputs[0]
         total_tokens += len(seq.token_ids)
-        if extract_boxed(seq.text) is not None:
+        if extract_last_boxed(seq.text):
             boxed += 1
         if math_reward(seq.text, gold, format_bonus=0.0) >= 1.0:
             correct += 1

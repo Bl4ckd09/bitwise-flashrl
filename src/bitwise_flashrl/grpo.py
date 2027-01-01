@@ -5,8 +5,8 @@ import re
 from typing import Sequence
 
 
-def extract_boxed(text: str) -> str | None:
-    """Extract the last \\boxed{...} expression, supporting nested braces."""
+def extract_last_boxed(text: str) -> str | None:
+    """Return stripped contents of the last \\boxed{...}, or None if absent or unclosed."""
     idx = text.rfind("\\boxed{")
     if idx != -1:
         start = idx + len("\\boxed{")
@@ -21,6 +21,14 @@ def extract_boxed(text: str) -> str | None:
             pos += 1
         if depth == 0:
             return text[start : pos - 1].strip()
+    return None
+
+
+def extract_boxed(text: str) -> str | None:
+    """Extract an answer for scoring, allowing the GSM8K fallback."""
+    boxed = extract_last_boxed(text)
+    if boxed is not None:
+        return boxed
 
     # Fallback for GSM8K "#### <answer>" format
     m = re.findall(r"####\s*([^\n]+)", text)

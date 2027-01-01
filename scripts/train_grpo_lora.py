@@ -21,6 +21,7 @@ from bitwise_flashrl.provenance import begin, fingerprint, model_revision, sha, 
 from bitwise_flashrl.grpo import (
     compute_group_advantages,
     extract_boxed,
+    extract_last_boxed,
     grpo_tis_loss_torch,
     math_reward,
     normalize_answer,
@@ -103,7 +104,7 @@ def evaluate_heldout(llm, eval_rows: list[dict[str, str]], max_tokens: int, seed
     for out, gold in zip(outputs, golds, strict=True):
         seq = out.outputs[0]
         total_tokens += len(seq.token_ids)
-        if extract_boxed(seq.text) is not None:
+        if extract_last_boxed(seq.text):
             boxed += 1
         if math_reward(seq.text, gold, format_bonus=0.0) >= 1.0:
             correct += 1
