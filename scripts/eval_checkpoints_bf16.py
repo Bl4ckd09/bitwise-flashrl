@@ -72,6 +72,28 @@ def parse_lora_pairs(sd: dict) -> dict[str, tuple]:
     return result
 
 
+def validated_lora_pairs(lora_sd: dict, base_sd: dict) -> dict[str, tuple]:
+    """Validate the entire checkpoint before transferring weights for the merge."""
+    import torch
+
+    pairs = parse_lora_pairs(lora_sd)
+    if not pairs or len(pairs) * 2 != len(lora_sd) or not pairs.keys() <= base_sd.keys():
+        raise ValueError("Incomplete or incompatible LoRA pairs")
+    for key, (a, b) in pairs.items():
+        base = base_sd[key]
+        if not all(isinstance(t, torch.Tensor) and t.ndim == 2 for t in (base, a, b)):
+            raise ValueError(f"Expected matrix tensors for {key}")
+        # Addition would silently broadcast a single row or column across the base.
+        rows, cols = base.shape
+        rank = a.shape[0]
+        if min(rows, cols, rank) < 1 or a.shape[1] != cols or b.shape != (rows, rank):
+            raise ValueError(
+                f"Incompatible LoRA dimensions for {key}: "
+                f"base={tuple(base.shape)}, A={tuple(a.shape)}, B={tuple(b.shape)}"
+            )
+    return pairs
+
+
 def eval_vllm(llm, rows: list[dict[str, str]], max_tokens: int, seed: int) -> dict:
     from vllm import SamplingParams
 
@@ -185,9 +207,7 @@ def main() -> None:
         raw, checksum = checkpoint_bytes(path, binding.get("checkpoint_sha256"))
         lora_sd = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
         del raw
-        pairs = parse_lora_pairs(lora_sd)
-        if not pairs or len(pairs) * 2 != len(lora_sd) or not pairs.keys() <= base_sd.keys():
-            raise ValueError("Incomplete or incompatible LoRA pairs")
+        pairs = validated_lora_pairs(lora_sd, base_sd)
 
         merged_weights = []
         for k, base_w in base_sd.items():
