@@ -32,12 +32,20 @@ def extract_boxed(text: str) -> str | None:
 def normalize_answer(ans: str | None) -> str:
     if ans is None:
         return ""
-    s = ans.strip()
-    s = s.replace("$", "").replace(",", "").replace(" ", "")
-    s = s.rstrip(".")
+    s = ans.replace("$", "").strip().rstrip(".").strip()
     # Strip outer \text{...}
     if s.startswith("\\text{") and s.endswith("}"):
         s = s[len("\\text{") : -1]
+    # Keep digit boundaries in mixed numbers and lists, but allow TeX spacing.
+    s = " ".join(s.split())
+    compact = re.sub(r"(?<!\d) | (?!\d)", "", s)
+    # Only an entire scalar can use thousands separators. Keep ambiguous
+    # spaced lists like "1, 250" distinct even if gold is normalized twice.
+    if re.fullmatch(r"[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?", compact):
+        if ", " in s or " ," in s:
+            return s
+        compact = compact.replace(",", "")
+    s = compact
     # Normalize \frac{a}{b} -> a/b
     frac = re.fullmatch(r"\\d?frac\{(-?\d+)\}\{(-?\d+)\}", s)
     if frac:

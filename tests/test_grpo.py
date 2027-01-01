@@ -26,6 +26,37 @@ def test_math_reward_scoring() -> None:
     assert math_reward("No box here", "66", format_bonus=0.1) == 0.0
 
 
+@pytest.mark.parametrize(("answer", "other"), [
+    ("(1,23)", "(12,3)"),
+    ("(1,250)", "(1250)"),
+    ("1, 2", "12"),
+    ("1, 250", "1250"),
+    ("1 2", "12"),
+    ("1 1/2", "11/2"),
+    ("12,34", "1234"),
+    ("1,,250", "1250"),
+])
+def test_distinct_answers_keep_separators(answer, other):
+    for pred, gold in [(answer, other), (other, answer)]:
+        # The dataset loaders normalize gold before the reward function sees it.
+        target = normalize_answer(gold)
+        assert normalize_answer(target) == target
+        assert math_reward(rf"\boxed{{{pred}}}", target) == 0.0
+        assert math_reward(f"#### {pred}", target, format_bonus=0.1) == 0.1
+
+
+@pytest.mark.parametrize(("answer", "expected"), [
+    ("$1,250.00", "1250"),
+    ("-12,345,678.90", "-12345678.90"),
+    (r"\text{1,250}", "1250"),
+    ("(1, 250)", "(1,250)"),
+    (r"\frac{1}{ 2 }", "1/2"),
+])
+def test_answer_formatting_equivalence(answer, expected):
+    assert normalize_answer(answer) == expected
+    assert math_reward(rf"\boxed{{{answer}}}", expected) == 1.0
+
+
 def test_group_advantages_zero_variance_safe() -> None:
     adv = compute_group_advantages([1.0, 1.0, 0.0, 1.0], group_size=2)
     assert adv[0] == 0.0
