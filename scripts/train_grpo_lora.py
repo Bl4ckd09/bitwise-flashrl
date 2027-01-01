@@ -248,6 +248,41 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
+def collect_rollouts(outputs, golds, *, group_size: int, format_bonus: float):
+    """Keep prompt boundaries intact when flattening rollouts for GRPO."""
+    trajectories = []
+    rewards: list[float] = []
+    correct_count = 0
+    total_gen_tokens = 0
+
+    for i, (out, gold) in enumerate(zip(outputs, golds, strict=True)):
+        if len(out.outputs) != group_size:
+            raise ValueError(
+                f"Prompt {i}: expected {group_size} completions, got {len(out.outputs)}"
+            )
+        prompt_ids = list(out.prompt_token_ids)
+        for j, seq in enumerate(out.outputs):
+            gen_ids = list(seq.token_ids)
+            if not gen_ids:
+                raise ValueError(f"Prompt {i}: empty completion at index {j}")
+            total_gen_tokens += len(gen_ids)
+            r = math_reward(seq.text, gold, format_bonus=format_bonus)
+            if r >= 1.0:
+                correct_count += 1
+            rewards.append(r)
+            roll_lps = [seq.logprobs[pos][tid].logprob for pos, tid in enumerate(gen_ids)]
+            trajectories.append(
+                {
+                    "prompt_ids": prompt_ids,
+                    "gen_ids": gen_ids,
+                    "roll_lps": roll_lps,
+                }
+            )
+
+    advantages = compute_group_advantages(rewards, group_size=group_size)
+    return trajectories, rewards, advantages, correct_count, total_gen_tokens
+
+
 def main() -> None:
     args = parse_args()
     provenance = begin(__file__, args)
@@ -352,32 +387,9 @@ def main() -> None:
         outputs = llm.generate(prompts, sampling)
         rollout_sec = time.perf_counter() - roll_t0
 
-        trajectories = []
-        rewards: list[float] = []
-        correct_count = 0
-        total_gen_tokens = 0
-
-        for out, gold in zip(outputs, golds, strict=True):
-            prompt_ids = list(out.prompt_token_ids)
-            for seq in out.outputs:
-                gen_ids = list(seq.token_ids)
-                if not gen_ids:
-                    continue
-                total_gen_tokens += len(gen_ids)
-                r = math_reward(seq.text, gold, format_bonus=args.format_bonus)
-                if r >= 1.0:
-                    correct_count += 1
-                rewards.append(r)
-                roll_lps = [seq.logprobs[i][tid].logprob for i, tid in enumerate(gen_ids)]
-                trajectories.append(
-                    {
-                        "prompt_ids": prompt_ids,
-                        "gen_ids": gen_ids,
-                        "roll_lps": roll_lps,
-                    }
-                )
-
-        advantages = compute_group_advantages(rewards, group_size=args.group_size)
+        trajectories, rewards, advantages, correct_count, total_gen_tokens = collect_rollouts(
+            outputs, golds, group_size=args.group_size, format_bonus=args.format_bonus
+        )
 
         # Sleep vLLM to free KV cache & weights HBM during backward pass.
         llm.sleep(level=1)
